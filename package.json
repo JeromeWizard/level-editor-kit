@@ -1,23 +1,37 @@
 {
-  "name": "game-level-editor",
+  "name": "level-editor-kit",
   "version": "0.1.0",
   "description": "A UE5-style level editor for three.js games, shipped as a Web Component.",
   "type": "module",
   "license": "MIT",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./core": { "types": "./dist/core/index.d.ts", "import": "./dist/core.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core.js"
+    }
   },
   "scripts": {
     "dev": "vite example",
     "build": "vite build && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },
-  "keywords": ["level-editor", "three", "web-component", "gamedev"],
+  "keywords": [
+    "level-editor",
+    "three",
+    "web-component",
+    "gamedev"
+  ],
   "dependencies": {
     "lit": "^3.3.3"
   },
@@ -30,5 +44,9 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"
-  }
+  },
+  "sideEffects": [
+    "./dist/index.js"
+  ],
+  "author": "Jerome Neupert"
 }

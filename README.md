@@ -1,4 +1,4 @@
-# game-level-editor
+# level-editor-kit
 
 A level editor in the spirit of the Unreal Engine editor, for three.js games. It ships as a Web Component,
 `<level-editor>`, so it works in React, Vue, Svelte or plain HTML.
@@ -9,13 +9,13 @@ A level editor in the spirit of the Unreal Engine editor, for three.js games. It
 - **Content browser**: your object types by category, with search.
 - **Undo / redo**, duplicate, delete, groups.
 
-The data layer (`game-level-editor/core`: types, validation, level edits, history, storage) does not depend on
+The data layer (`level-editor-kit/core`: types, validation, level edits, history, storage) does not depend on
 three.js, so it can run on a server or behind another engine.
 
 ## Install
 
 ```bash
-npm install game-level-editor three
+npm install level-editor-kit three
 ```
 
 `three` is a peer dependency (0.169 or later).
@@ -25,7 +25,7 @@ npm install game-level-editor three
 ```html
 <level-editor style="height: 100vh"></level-editor>
 <script type="module">
-  import { localStorageAdapter } from 'game-level-editor'
+  import { localStorageAdapter } from 'level-editor-kit'
 
   const editor = document.querySelector('level-editor')
   editor.catalog = { types: [{ id: 'crate', label: 'Crate', category: 'Props', model: '/models/crate.glb' }] }
@@ -34,7 +34,7 @@ npm install game-level-editor three
 </script>
 ```
 
-Importing `game-level-editor` registers the `<level-editor>` element. The editor starts once `catalog` and `map` are set.
+Importing `level-editor-kit` registers the `<level-editor>` element. The editor starts once `catalog` and `map` are set.
 Give the element a height.
 
 ## Declare your object types
@@ -42,7 +42,7 @@ Give the element a height.
 The catalog is a plain object. Each type has a glTF model and, optionally, properties shown in the Details panel.
 
 ```ts
-import type { Catalog } from 'game-level-editor'
+import type { Catalog } from 'level-editor-kit'
 
 const catalog: Catalog = {
   types: [
@@ -112,7 +112,7 @@ missing from the catalog, a network error), the editor shows the error and refus
 loaded, so a broken load never overwrites your data.
 
 ```ts
-import { localStorageAdapter, fileAdapter, type StorageAdapter } from 'game-level-editor'
+import { localStorageAdapter, fileAdapter, type StorageAdapter } from 'level-editor-kit'
 
 editor.storage = localStorageAdapter('my-level')   // browser storage
 editor.storage = fileAdapter('level.json')         // Save downloads a file, Load opens a file picker
@@ -133,7 +133,7 @@ A level read from storage is validated against the catalog before it is shown. V
 the same code:
 
 ```ts
-import { parseLevel, validateLevel } from 'game-level-editor/core'
+import { parseLevel, validateLevel } from 'level-editor-kit/core'
 
 const errors = validateLevel(json, catalog)   // [] when valid
 const level = parseLevel(json, catalog)       // throws with every error listed

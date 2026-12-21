@@ -17,7 +17,7 @@ const catalog: Catalog = {
 
 const editor = document.querySelector('level-editor')!
 editor.catalog = catalog
-editor.storage = localStorageAdapter('game-level-editor:example')
+editor.storage = localStorageAdapter('level-editor-kit:example')
 editor.map = { source: { kind: 'heightmap', url: '/heightmap.png', size: [60, 60], height: 6 }, gridSize: 1 }
 editor.addEventListener('level-save', (e) => console.info('level saved', (e as CustomEvent).detail.level))
 editor.addEventListener('editor-error', (e) => console.error((e as CustomEvent).detail.message))

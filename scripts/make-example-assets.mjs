@@ -7,7 +7,7 @@ const out = new URL('../example/public/', import.meta.url)
 function gltf(parts) {
   const chunks = []
   let offset = 0
-  const json = { asset: { version: '2.0', generator: 'game-level-editor example' }, scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [], materials: [], accessors: [], bufferViews: [], buffers: [] }
+  const json = { asset: { version: '2.0', generator: 'level-editor-kit example' }, scene: 0, scenes: [{ nodes: [] }], nodes: [], meshes: [], materials: [], accessors: [], bufferViews: [], buffers: [] }
   const view = (array, target) => {
     const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength)
     const padding = (4 - (bytes.length % 4)) % 4
