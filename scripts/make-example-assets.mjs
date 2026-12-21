@@ -16,14 +16,14 @@ function gltf(parts) {
     offset += bytes.length + padding
     return json.bufferViews.length - 1
   }
-  for (const { geometry, color, translation } of parts) {
+  for (const { name, geometry, color, translation } of parts) {
     const position = geometry.attributes.position.array
     const box = new THREE.Box3().setFromBufferAttribute(geometry.attributes.position)
     json.accessors.push({ bufferView: view(new Float32Array(position), 34962), componentType: 5126, count: position.length / 3, type: 'VEC3', min: box.min.toArray(), max: box.max.toArray() })
     json.accessors.push({ bufferView: view(new Float32Array(geometry.attributes.normal.array), 34962), componentType: 5126, count: position.length / 3, type: 'VEC3' })
     json.accessors.push({ bufferView: view(new Uint16Array(geometry.index.array), 34963), componentType: 5123, count: geometry.index.count, type: 'SCALAR' })
     const c = new THREE.Color(color)
-    json.materials.push({ pbrMetallicRoughness: { baseColorFactor: [c.r, c.g, c.b, 1], metallicFactor: 0, roughnessFactor: 0.8 } })
+    json.materials.push({ name, pbrMetallicRoughness: { baseColorFactor: [c.r, c.g, c.b, 1], metallicFactor: 0, roughnessFactor: 0.8 } })
     const a = json.accessors.length
     json.meshes.push({ primitives: [{ attributes: { POSITION: a - 3, NORMAL: a - 2 }, indices: a - 1, material: json.materials.length - 1 }] })
     json.nodes.push({ mesh: json.meshes.length - 1, translation })
@@ -35,14 +35,14 @@ function gltf(parts) {
 }
 
 const models = {
-  crate: [{ geometry: new THREE.BoxGeometry(1, 1, 1), color: '#a0703c', translation: [0, 0.5, 0] }],
+  crate: [{ name: 'Wood', geometry: new THREE.BoxGeometry(1, 1, 1), color: '#a0703c', translation: [0, 0.5, 0] }],
   tree: [
-    { geometry: new THREE.CylinderGeometry(0.15, 0.2, 1.2, 8), color: '#6b4a2b', translation: [0, 0.6, 0] },
-    { geometry: new THREE.ConeGeometry(0.9, 2.2, 10), color: '#2f7a3b', translation: [0, 2.2, 0] },
+    { name: 'Bark', geometry: new THREE.CylinderGeometry(0.15, 0.2, 1.2, 8), color: '#6b4a2b', translation: [0, 0.6, 0] },
+    { name: 'Leaves', geometry: new THREE.ConeGeometry(0.9, 2.2, 10), color: '#2f7a3b', translation: [0, 2.2, 0] },
   ],
   lamp: [
-    { geometry: new THREE.CylinderGeometry(0.06, 0.08, 2.6, 8), color: '#3a3f48', translation: [0, 1.3, 0] },
-    { geometry: new THREE.SphereGeometry(0.25, 12, 8), color: '#ffe28a', translation: [0, 2.75, 0] },
+    { name: 'Pole', geometry: new THREE.CylinderGeometry(0.06, 0.08, 2.6, 8), color: '#3a3f48', translation: [0, 1.3, 0] },
+    { name: 'Glass', geometry: new THREE.SphereGeometry(0.25, 12, 8), color: '#ffe28a', translation: [0, 2.75, 0] },
   ],
 }
 for (const [name, parts] of Object.entries(models)) writeFileSync(new URL(`models/${name}.gltf`, out), gltf(parts))

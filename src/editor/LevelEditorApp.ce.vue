@@ -1,0 +1,623 @@
+<script setup lang="ts">
+import { computed, markRaw, toRaw, onMounted, onUnmounted, provide, ref, shallowRef, useHost, watch } from 'vue'
+import EditorContentBrowser, { type ContentEntry } from './components/EditorContentBrowser.vue'
+import EditorSearchSelect, { type SelectOption } from './components/EditorSearchSelect.vue'
+import EditorDetails from './components/EditorDetails.vue'
+import EditorOutliner from './components/EditorOutliner.vue'
+import UiIcon from './ui/UiIcon.vue'
+import type { UiIconName } from './ui/icons'
+import { OVERLAY } from './overlay'
+import { EditorScene, eventTarget, isTypingTarget, type GizmoMode, type SelectHow } from '../three/scene.js'
+import type { Bounds, EditorMap } from '../three/map.js'
+import type { Catalog, Level, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
+import type { StorageAdapter } from '../core/storage.js'
+import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
+
+export interface EditorApi {
+  getLevel(): Level
+  loadLevel(value: unknown): void
+}
+
+const props = defineProps<{
+  catalog?: Catalog | null
+  map?: EditorMap | null
+  storage?: StorageAdapter | null
+}>()
+
+const host = useHost() as (HTMLElement & { attach?(api: EditorApi): void }) | null
+
+const HISTORY_LIMIT = 100
+const LIGHT_HEIGHT = 3.2
+const GIZMO_MODES: Array<{ mode: GizmoMode; icon: UiIconName; label: string; key: string }> = [
+  { mode: 'select', icon: 'hand', label: 'Select', key: 'KeyQ' },
+  { mode: 'translate', icon: 'walk', label: 'Move', key: 'KeyW' },
+  { mode: 'rotate', icon: 'rotate-right', label: 'Rotate', key: 'KeyE' },
+  { mode: 'scale', icon: 'box', label: 'Scale', key: 'KeyR' },
+]
+
+function snapChoices(values: readonly number[], unit: string): SelectOption[] {
+  return values.map((v) => ({ value: String(v), label: v === 0 ? 'off' : `${v}${unit}` }))
+}
+
+const TRANSLATION_SNAPS = [0, 0.05, 0.1, 0.25, 0.5, 1]
+const ROTATION_SNAPS = [0, 5, 10, 15, 45, 90]
+const SCALE_SNAPS = [0, 0.1, 0.25, 0.5]
+
+const viewportRef = ref<HTMLElement | null>(null)
+const overlayRef = ref<HTMLElement | null>(null)
+provide(OVERLAY, overlayRef)
+const editor = shallowRef<EditorScene | null>(null)
+const active = shallowRef<Catalog | null>(null)
+const loadError = ref<string | null>(null)
+const sceneError = ref<string | null>(null)
+const loadBlocked = ref(false)
+const armedId = ref<string | null>(null)
+const level = ref<Level>(emptyLevel())
+const savedSnapshot = ref(JSON.stringify(level.value))
+const selectedIds = ref<string[]>([])
+const selectedId = computed<string | null>({
+  get: () => (selectedIds.value.length === 1 ? selectedIds.value[0]! : null),
+  set: (id) => (selectedIds.value = id ? [id] : []),
+})
+const gizmoMode = ref<GizmoMode>('translate')
+const translationSnap = ref(0.1)
+const rotationSnap = ref(10)
+const scaleSnap = ref(0.5)
+const hiddenIds = ref<string[]>([])
+const materialSlotsById = ref<Record<string, string[]>>({})
+const status = ref<{ kind: 'ok' | 'error'; text: string } | null>(null)
+const walking = ref(false)
+const mapBounds = shallowRef<Bounds | null>(null)
+const mapSize = computed(() => {
+  const b = mapBounds.value
+  return b ? `${Number((b.max[0] - b.min[0]).toFixed(2))} × ${Number((b.max[1] - b.min[1]).toFixed(2))} m` : null
+})
+const PANELS_KEY = 'level-editor-kit.panels.v1'
+const PANEL_LIMITS = { aside: [240, 640], outliner: [120, 600], browser: [140, 520] } as const
+type PanelKey = keyof typeof PANEL_LIMITS
+const panels = ref<Record<PanelKey, number>>(readPanels())
+const collapsed = ref({ outliner: false, details: false, browser: false })
+
+function readPanels(): Record<PanelKey, number> {
+  const defaults = { aside: 320, outliner: 256, browser: 224 }
+  try {
+    const stored = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}') as Partial<Record<PanelKey, number>>
+    return Object.fromEntries(
+      (Object.keys(defaults) as PanelKey[]).map((key) => {
+        const value = stored[key]
+        const [min, max] = PANEL_LIMITS[key]
+        return [key, typeof value === 'number' && value >= min && value <= max ? value : defaults[key]]
+      }),
+    ) as Record<PanelKey, number>
+  } catch {
+    return defaults
+  }
+}
+
+function startResize(key: PanelKey, event: PointerEvent): void {
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  const start = { x: event.clientX, y: event.clientY, size: panels.value[key] }
+  const [min, max] = PANEL_LIMITS[key]
+  const move = (e: PointerEvent) => {
+    const delta = key === 'aside' ? start.x - e.clientX : key === 'outliner' ? e.clientY - start.y : start.y - e.clientY
+    panels.value = { ...panels.value, [key]: Math.round(Math.min(max, Math.max(min, start.size + delta))) }
+  }
+  const stop = () => {
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', stop)
+    handle.removeEventListener('lostpointercapture', stop)
+    try {
+      localStorage.setItem(PANELS_KEY, JSON.stringify(panels.value))
+    } catch (error) {
+      console.warn('[level editor] panel sizes not saved', error)
+    }
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', stop)
+  handle.addEventListener('lostpointercapture', stop)
+}
+
+const history = ref<string[]>([])
+const historyIndex = ref(-1)
+let restoring = false
+let commitTimer: ReturnType<typeof setTimeout> | null = null
+
+watch([editor, () => level.value.objects], ([scene, objects]) => scene?.syncObjects(objects), { deep: true })
+watch([editor, selectedIds], ([scene, ids]) => scene?.select(ids))
+watch([editor, hiddenIds], ([scene, ids]) => scene?.setHidden(ids))
+watch([editor, gizmoMode], ([scene, mode]) => scene?.setGizmoMode(mode))
+watch([editor, translationSnap, rotationSnap, scaleSnap], ([scene, t, r, s]) => scene?.setSnaps(t, r, s))
+
+const selectedProp = computed(() => level.value.objects.find((p) => p.id === selectedId.value) ?? null)
+const selectedType = computed(() => (selectedProp.value && active.value ? findType(active.value, selectedProp.value.type) : null))
+
+function labelOf(object: LevelObject): string {
+  return active.value ? findType(active.value, object.type).label : object.type
+}
+
+function typeOf(object: LevelObject): string {
+  return active.value ? findType(active.value, object.type).category : ''
+}
+
+const entries = computed<ContentEntry[]>(() =>
+  (active.value ? [...active.value.types, ...LIGHT_TYPES] : []).map((type) => ({
+    id: type.id,
+    folder: type.category,
+    group: type.group ?? type.category,
+    label: type.label,
+    preview: type.thumbnail ?? null,
+  })),
+)
+
+function emitEvent(name: string, detail: unknown): void {
+  host?.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }))
+}
+
+function fail(error: unknown): void {
+  const text = errorText(error)
+  status.value = { kind: 'error', text }
+  emitEvent('editor-error', { message: text })
+}
+
+function replaceObject(next: LevelObject): void {
+  const candidate: Level = { ...level.value, objects: level.value.objects.map((o) => (o.id === next.id ? next : o)) }
+  const errors = active.value ? validateLevel(candidate, active.value) : []
+  if (errors.length) return fail(new Error(errors.join('\n')))
+  const index = level.value.objects.findIndex((p) => p.id === next.id)
+  if (index >= 0) level.value.objects.splice(index, 1, next)
+}
+
+function toggleHidden(id: string): void {
+  hiddenIds.value = hiddenIds.value.includes(id) ? hiddenIds.value.filter((h) => h !== id) : [...hiddenIds.value, id]
+}
+
+const snapshot = (): string => JSON.stringify(level.value.objects)
+const canUndo = computed(() => historyIndex.value > 0)
+const canRedo = computed(() => historyIndex.value < history.value.length - 1)
+
+function commitHistory(): void {
+  if (commitTimer) clearTimeout(commitTimer)
+  commitTimer = null
+  const current = snapshot()
+  if (history.value[historyIndex.value] === current) return
+  history.value = [...history.value.slice(0, historyIndex.value + 1), current].slice(-HISTORY_LIMIT)
+  historyIndex.value = history.value.length - 1
+}
+
+function restoreHistory(index: number): void {
+  const saved = history.value[index]
+  if (saved === undefined) return
+  restoring = true
+  historyIndex.value = index
+  level.value.objects = JSON.parse(saved) as LevelObject[]
+  selectedIds.value = selectedIds.value.filter((id) => level.value.objects.some((p) => p.id === id))
+}
+
+function undo(): void {
+  commitHistory()
+  if (canUndo.value) restoreHistory(historyIndex.value - 1)
+}
+
+function redo(): void {
+  commitHistory()
+  if (canRedo.value) restoreHistory(historyIndex.value + 1)
+}
+
+watch(
+  () => level.value.objects,
+  () => {
+    if (restoring) {
+      restoring = false
+      return
+    }
+    if (commitTimer) clearTimeout(commitTimer)
+    commitTimer = setTimeout(commitHistory, 400)
+  },
+  { deep: true },
+)
+
+watch(level, () => emitEvent('level-change', { level: getLevel() }), { deep: true })
+
+const dirty = computed(() => JSON.stringify(level.value) !== savedSnapshot.value)
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function confirmDiscard(): boolean {
+  return !dirty.value || window.confirm('Discard the unsaved changes of this level?')
+}
+
+function resetEditing(next: Level): void {
+  level.value = next
+  savedSnapshot.value = JSON.stringify(next)
+  selectedId.value = null
+  hiddenIds.value = []
+  materialSlotsById.value = {}
+  history.value = []
+  historyIndex.value = -1
+  commitHistory()
+}
+
+function newLevel(): void {
+  if (!confirmDiscard()) return
+  resetEditing(emptyLevel())
+  status.value = null
+}
+
+function getLevel(): Level {
+  return JSON.parse(JSON.stringify(level.value)) as Level
+}
+
+function loadLevel(value: unknown): void {
+  const catalog = active.value ?? props.catalog
+  if (!catalog) throw new Error('Set the catalog before loading a level')
+  resetEditing(parseLevel(value, catalog))
+  loadBlocked.value = false
+}
+
+async function loadFromStorage(storage: StorageAdapter): Promise<void> {
+  try {
+    const stored = await storage.load()
+    if (stored !== null) loadLevel(stored)
+  } catch (error) {
+    loadBlocked.value = true
+    fail(new Error(`The stored level could not be loaded, so Save is disabled until a level loads.\n${errorText(error)}`))
+  }
+}
+
+async function openLevel(): Promise<void> {
+  if (!props.storage || !confirmDiscard()) return
+  await loadFromStorage(props.storage)
+  if (!loadBlocked.value) status.value = null
+}
+
+async function saveLevel(): Promise<void> {
+  try {
+    const sent = getLevel()
+    if (active.value) parseLevel(sent, active.value)
+    await props.storage?.save(sent)
+    savedSnapshot.value = JSON.stringify(sent)
+    status.value = { kind: 'ok', text: props.storage ? 'Saved.' : 'Saved: handle the level-save event to keep it.' }
+    emitEvent('level-save', { level: sent })
+  } catch (error) {
+    fail(error)
+  }
+}
+
+async function startWalk(): Promise<void> {
+  const scene = editor.value
+  if (!scene) return
+  walking.value = await scene.startWalk()
+}
+
+function applyTransforms(updates: Array<{ id: string; transform: Transform }>): void {
+  for (const { id, transform } of updates) {
+    const prop = level.value.objects.find((p) => p.id === id)
+    if (!prop) continue
+    prop.position = transform.position
+    prop.rotation = transform.rotation
+    prop.scale = transform.scale
+  }
+}
+
+function removeProp(id: string): void {
+  level.value.objects = level.value.objects.filter((p) => p.id !== id)
+  selectedIds.value = selectedIds.value.filter((s) => s !== id)
+  hiddenIds.value = hiddenIds.value.filter((h) => h !== id)
+}
+
+function deleteSelected(): void {
+  for (const id of [...selectedIds.value]) removeProp(id)
+}
+
+function withGroups(ids: readonly string[]): string[] {
+  const groups = new Set(level.value.objects.filter((p) => ids.includes(p.id) && p.group).map((p) => p.group))
+  return level.value.objects.filter((p) => ids.includes(p.id) || (p.group && groups.has(p.group))).map((p) => p.id)
+}
+
+function pickProp(id: string | null, how: SelectHow): void {
+  if (!id) {
+    if (how !== 'toggle') selectedIds.value = []
+    return
+  }
+  const ids = how === 'member' ? [id] : withGroups([id])
+  if (how !== 'toggle') selectedIds.value = ids
+  else if (ids.every((i) => selectedIds.value.includes(i))) selectedIds.value = selectedIds.value.filter((i) => !ids.includes(i))
+  else selectedIds.value = [...new Set([...selectedIds.value, ...ids])]
+}
+
+function boxSelect(ids: string[], additive: boolean): void {
+  const picked = withGroups(ids)
+  selectedIds.value = additive ? [...new Set([...selectedIds.value, ...picked])] : picked
+}
+
+function groupSelected(): void {
+  if (selectedIds.value.length < 2) {
+    status.value = { kind: 'error', text: 'Select two props or more to group them (Shift-click or Ctrl-drag a box).' }
+    return
+  }
+  const result = groupObjects(level.value, selectedIds.value)
+  level.value = result.level
+  status.value = { kind: 'ok', text: `Grouped ${selectedIds.value.length} props as ${result.group}. A click selects them all, Alt-click picks one.` }
+}
+
+function ungroupSelected(): void {
+  const grouped = level.value.objects.filter((p) => selectedIds.value.includes(p.id) && p.group)
+  if (!grouped.length) {
+    status.value = { kind: 'error', text: 'Nothing grouped in the selection.' }
+    return
+  }
+  level.value = ungroupObjects(level.value, selectedIds.value)
+  status.value = { kind: 'ok', text: `Ungrouped ${grouped.length} props.` }
+}
+
+function lightCount(): number {
+  return level.value.objects.filter((p) => isLight(p.type)).length
+}
+
+function duplicateSelected(): void {
+  if (!selectedIds.value.length) return
+  const lights = level.value.objects.filter((p) => selectedIds.value.includes(p.id) && isLight(p.type)).length
+  if (lights && lightCount() + lights > MAX_LIGHTS) {
+    status.value = { kind: 'error', text: `A level holds at most ${MAX_LIGHTS} lights.` }
+    return
+  }
+  const step = Math.max(translationSnap.value, 0.5)
+  const result = duplicateObjects(toRaw(level.value), selectedIds.value, [step, 0, 0])
+  level.value = result.level
+  selectedIds.value = result.ids
+}
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (isTypingTarget(event) || editor.value?.isFlying || editor.value?.isTransforming || editor.value?.isWalking) return
+  const command = event.metaKey || event.ctrlKey
+  if (command && event.code === 'KeyZ') {
+    event.preventDefault()
+    if (event.shiftKey) redo()
+    else undo()
+    return
+  }
+  if (command && event.code === 'KeyY') {
+    event.preventDefault()
+    redo()
+    return
+  }
+  if (command && event.code === 'KeyG') {
+    event.preventDefault()
+    if (event.shiftKey) ungroupSelected()
+    else groupSelected()
+    return
+  }
+  if (command && event.code === 'KeyD') {
+    event.preventDefault()
+    duplicateSelected()
+    return
+  }
+  if (command) return
+  if (event.code === 'Delete' || event.code === 'Backspace') {
+    event.preventDefault()
+    deleteSelected()
+    return
+  }
+  if (event.code === 'Space') {
+    if (eventTarget(event)?.closest?.('button, a, [role=option]')) return
+    event.preventDefault()
+    const cycle: GizmoMode[] = ['translate', 'rotate', 'scale']
+    gizmoMode.value = cycle[(cycle.indexOf(gizmoMode.value) + 1) % cycle.length]!
+    return
+  }
+  const mode = GIZMO_MODES.find((m) => m.key === event.code)
+  if (mode) gizmoMode.value = mode.mode
+}
+
+function pick(entry: ContentEntry): void {
+  const scene = editor.value
+  const catalog = active.value
+  if (!scene || !catalog) return
+  const type: ObjectType = findType(catalog, entry.id)
+  if (isLight(type.id) && lightCount() >= MAX_LIGHTS) {
+    status.value = { kind: 'error', text: `A level holds at most ${MAX_LIGHTS} lights.` }
+    return
+  }
+  if (armedId.value === entry.id) {
+    scene.cancelPlacing()
+    armedId.value = null
+    return
+  }
+  armedId.value = entry.id
+  scene.beginPlacing({
+    modelUrl: type.model || null,
+    place: (position: Vec3) => {
+      armedId.value = null
+      const at: Vec3 = isLight(type.id) ? [position[0], position[1] + LIGHT_HEIGHT, position[2]] : position
+      level.value = addObject(level.value, catalog, type.id, at).level
+    },
+    cancel: () => {
+      armedId.value = null
+    },
+  })
+}
+
+async function showMap(map: EditorMap): Promise<void> {
+  try {
+    await editor.value?.setMap(map)
+    mapBounds.value = editor.value?.mapBounds ?? null
+  } catch (error) {
+    loadError.value = `The map could not be loaded: ${errorText(error)}`
+    emitEvent('editor-error', { message: loadError.value })
+  }
+}
+
+async function start(catalog: Catalog, map: EditorMap): Promise<void> {
+  try {
+    validateCatalog(catalog)
+  } catch (error) {
+    loadError.value = errorText(error)
+    emitEvent('editor-error', { message: loadError.value })
+    return
+  }
+  active.value = markRaw(catalog)
+  const scene = new EditorScene(viewportRef.value!, catalog)
+  scene.onSelect = pickProp
+  scene.onBoxSelect = boxSelect
+  scene.onTransformMany = applyTransforms
+  scene.onError = (message) => {
+    sceneError.value = message
+    emitEvent('editor-error', { message })
+  }
+  scene.onWalkEnd = () => (walking.value = false)
+  scene.onMaterials = (id, slots) => (materialSlotsById.value = { ...materialSlotsById.value, [id]: slots })
+  editor.value = markRaw(scene)
+  await showMap(map)
+  if (props.storage && props.storage.autoLoad !== false) await loadFromStorage(props.storage)
+}
+
+watch(
+  () => [props.catalog, props.map] as const,
+  ([catalog, map]) => {
+    if (!active.value && !loadError.value && catalog && map && viewportRef.value) void start(catalog, map)
+  },
+)
+
+watch(
+  () => props.catalog,
+  (catalog) => {
+    if (active.value && catalog !== active.value) fail(new Error('The catalog cannot change after the editor started: create a new <level-editor>'))
+  },
+)
+
+watch(
+  () => props.map,
+  (map) => {
+    if (active.value && map) void showMap(map)
+  },
+)
+
+watch(
+  () => props.storage,
+  (storage, previous) => {
+    if (active.value && !previous && storage && storage.autoLoad !== false) void loadFromStorage(storage)
+  },
+)
+
+onMounted(() => {
+  host?.attach?.({ getLevel, loadLevel })
+  commitHistory()
+  window.addEventListener('keydown', onKeyDown)
+  if (props.catalog && props.map) void start(props.catalog, props.map)
+})
+
+onUnmounted(() => {
+  if (commitTimer) clearTimeout(commitTimer)
+  window.removeEventListener('keydown', onKeyDown)
+  editor.value?.dispose()
+})
+</script>
+
+<template>
+  <div class="h-full w-full overflow-auto bg-ink-950">
+  <div class="flex h-full min-h-[680px] w-full min-w-[900px] flex-col text-fog">
+    <header class="le-panel-flat m-2 mb-0 flex flex-wrap items-center gap-3 px-4 py-2">
+      <h1 class="le-display m-0 text-xl text-sun">Editor</h1>
+      <input v-model.trim="level.name" placeholder="Level name" aria-label="Level name" class="le-input w-44 py-1.5 text-sm" />
+      <span v-if="mapSize" class="le-btn le-btn-sm le-btn-ghost pointer-events-none">
+        <UiIcon name="map" :size="14" /> {{ mapSize }}
+      </span>
+      <div class="ml-auto flex flex-wrap items-center gap-1">
+        <button type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
+        <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !storage" @click="openLevel">Open…</button>
+        <button type="button" class="le-btn le-btn-sm le-btn-sun" :disabled="!active || loadBlocked" @click="saveLevel">
+          Save<span v-if="dirty"> •</span>
+        </button>
+        <button type="button" class="le-btn le-btn-sm le-btn-mint" :disabled="walking || !active" @click="startWalk"><UiIcon name="play" :size="14" /> Test</button>
+        <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="selectedIds.length < 2" title="Group the selection (Ctrl/Cmd+G)" @click="groupSelected"><UiIcon name="box" :size="14" /> Group</button>
+        <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!selectedIds.length" title="Ungroup the selection (Ctrl/Cmd+Shift+G)" @click="ungroupSelected"><UiIcon name="grid" :size="14" /> Ungroup</button>
+        <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!canUndo" title="Undo (Ctrl/Cmd+Z)" @click="undo"><UiIcon name="rotate-left" :size="16" /></button>
+        <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!canRedo" title="Redo (Ctrl/Cmd+Shift+Z)" @click="redo"><UiIcon name="rotate-right" :size="16" /></button>
+      </div>
+      <p v-if="status" :class="['m-0 w-full whitespace-pre-line text-sm font-bold', status.kind === 'error' ? 'text-red-400' : 'text-mint']">{{ status.text }}</p>
+      <p v-if="loadError" class="m-0 w-full text-sm font-bold text-red-400">{{ loadError }}</p>
+      <p v-if="sceneError" class="m-0 w-full text-sm font-bold text-red-400">{{ sceneError }}</p>
+    </header>
+    <div class="flex min-h-0 flex-1 gap-2 p-2">
+      <div class="relative min-w-0 flex-1 overflow-hidden rounded-2xl">
+        <div ref="viewportRef" class="absolute inset-0" />
+        <p v-if="walking" class="le-panel-glass pointer-events-none absolute bottom-3 left-1/2 m-0 -translate-x-1/2 px-4 py-2 text-sm font-bold">
+          Walking · WASD to move, mouse to look, Esc to leave
+        </p>
+        <div class="le-panel-glass absolute left-2 top-2 flex flex-wrap items-center gap-1 px-2 py-1.5 text-xs font-bold">
+          <button
+            v-for="m in GIZMO_MODES"
+            :key="m.mode"
+            type="button"
+            :title="`${m.label} (${m.key.slice(3)})`"
+            :class="['le-btn le-btn-sm px-2', gizmoMode === m.mode ? 'le-btn-sun' : 'le-btn-ghost']"
+            @click="gizmoMode = m.mode"
+          >
+            <UiIcon :name="m.icon" :size="16" />
+          </button>
+          <label class="ml-2 flex items-center gap-1 text-mist" title="Grid snap (m)">
+            <UiIcon name="grid" :size="14" />
+            <EditorSearchSelect class="w-16" :model-value="String(translationSnap)" :options="snapChoices(TRANSLATION_SNAPS, '')" :searchable="false" @update:model-value="translationSnap = Number($event)" />
+          </label>
+          <label class="flex items-center gap-1 text-mist" title="Rotation snap (°)">
+            <UiIcon name="rotate-right" :size="14" />
+            <EditorSearchSelect class="w-16" :model-value="String(rotationSnap)" :options="snapChoices(ROTATION_SNAPS, '°')" :searchable="false" @update:model-value="rotationSnap = Number($event)" />
+          </label>
+          <label class="flex items-center gap-1 text-mist" title="Scale snap">
+            <UiIcon name="box" :size="14" />
+            <EditorSearchSelect class="w-16" :model-value="String(scaleSnap)" :options="snapChoices(SCALE_SNAPS, '')" :searchable="false" @update:model-value="scaleSnap = Number($event)" />
+          </label>
+        </div>
+      </div>
+      <div class="w-1.5 shrink-0 cursor-col-resize rounded bg-ink-800 hover:bg-pool/60" title="Drag to resize" @pointerdown="startResize('aside', $event)" />
+      <aside class="flex min-h-0 shrink-0 flex-col" :style="{ width: `${panels.aside}px` }">
+        <EditorOutliner
+          :class="collapsed.details && !collapsed.outliner ? 'min-h-0 flex-1' : 'shrink-0'"
+          :style="collapsed.outliner || collapsed.details ? undefined : { height: `${panels.outliner}px` }"
+          :props="level.objects"
+          :selected-ids="selectedIds"
+          :hidden="hiddenIds"
+          :collapsed="collapsed.outliner"
+          :label-of="labelOf"
+          :type-of="typeOf"
+          @select="pickProp"
+          @toggle-hidden="toggleHidden"
+          @remove="removeProp"
+          @toggle="collapsed.outliner = !collapsed.outliner"
+        />
+        <div v-if="!collapsed.outliner && !collapsed.details" class="my-1 h-1.5 shrink-0 cursor-row-resize rounded bg-ink-800 hover:bg-pool/60" title="Drag to resize" @pointerdown="startResize('outliner', $event)" />
+        <div v-else class="h-2 shrink-0" />
+        <EditorDetails
+          :class="collapsed.details ? 'shrink-0' : 'min-h-0 flex-1'"
+          :collapsed="collapsed.details"
+          :prop="selectedProp"
+          :type="selectedType"
+          :bounds="mapBounds"
+          :material-slots="selectedProp ? (materialSlotsById[selectedProp.id] ?? []) : []"
+          :selected-count="selectedIds.length"
+          @remove="removeProp"
+          @toggle="collapsed.details = !collapsed.details"
+          @change="replaceObject"
+        />
+      </aside>
+    </div>
+    <div v-if="!collapsed.browser" class="mx-2 mb-1 h-1.5 shrink-0 cursor-row-resize rounded bg-ink-800 hover:bg-pool/60" title="Drag to resize" @pointerdown="startResize('browser', $event)" />
+    <EditorContentBrowser
+      class="m-2 mt-0 shrink-0"
+      :style="collapsed.browser ? undefined : { height: `${panels.browser}px` }"
+      :collapsed="collapsed.browser"
+      :entries="entries"
+      :armed-id="armedId"
+      :notice="null"
+      @toggle="collapsed.browser = !collapsed.browser"
+      @pick="pick"
+    />
+  </div>
+  <div ref="overlayRef" />
+  </div>
+</template>
+
+<style src="./style.css"></style>

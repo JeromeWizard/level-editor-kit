@@ -14,6 +14,7 @@ export interface ObjectType {
   label: string
   category: string
   model: string
+  group?: string
   thumbnail?: string
   properties?: PropertyDef[]
 }
@@ -29,11 +30,13 @@ export interface LevelObject {
   rotation: Vec3
   scale: Vec3
   properties: Record<string, PropertyValue>
+  materials?: Record<string, string>
   group?: string
 }
 
 export interface Level {
   version: 1
+  name?: string
   objects: LevelObject[]
 }
 

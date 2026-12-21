@@ -3,11 +3,16 @@
 A level editor in the spirit of the Unreal Engine editor, for three.js games. It ships as a Web Component,
 `<level-editor>`, so it works in React, Vue, Svelte or plain HTML.
 
-- **Viewport**: orbit, fly, place on the surface under the cursor, move / rotate / scale gizmo with snaps, box select.
-- **Outliner**: every placed object, hide it in the editor, shift-click to multi-select.
-- **Details**: transform and the editable properties you declared for that type.
-- **Content browser**: your object types by category, with search.
-- **Undo / redo**, duplicate, delete, groups.
+- **Viewport**: orbit, fly, place on the surface under the cursor, move / rotate / scale gizmo with snaps, box select,
+  test walk at eye height.
+- **Outliner**: every placed object with search and sortable columns, hide it in the editor, shift-click to multi-select.
+- **Details**: a Tweakpane transform panel, the properties you declared for that type, and a colour per material slot
+  (colour picker with recent colours and an eyedropper).
+- **Content browser**: your object types by category and group, with search, plus built-in point and spot lights.
+- **Undo / redo**, duplicate, delete, groups, resizable and collapsible panels.
+
+The interface is a Vue 3 app shipped as a custom element: Vue, Tweakpane, the styles and the fonts are bundled inside
+it, the styles live in its shadow root and do not leak into your page.
 
 The data layer (`level-editor-kit/core`: types, validation, level edits, history, storage) does not depend on
 three.js, so it can run on a server or behind another engine.
@@ -51,7 +56,8 @@ const catalog: Catalog = {
       label: 'Street lamp',
       category: 'Lights',             // content browser folder
       model: '/models/lamp.glb',      // .glb or .gltf
-      thumbnail: '/thumbs/lamp.png',  // optional, first letter otherwise
+      thumbnail: '/thumbs/lamp.png',  // optional, an icon otherwise
+      group: 'Street',                // optional, sub-folder inside the category
       properties: [
         { key: 'color', type: 'color', default: '#ffe28a' },
         { key: 'intensity', type: 'number', default: 2, min: 0, max: 10, step: 0.5 },
@@ -68,7 +74,17 @@ Property types: `number` (with optional `min`, `max`, `step`), `text`, `boolean`
 The catalog is checked when the editor starts: duplicate ids, duplicate property keys or a default that breaks its own
 rule show an error in the toolbar and fire `editor-error`.
 
-Properties are data for your game. The editor stores them; it does not change how the model looks.
+Properties are data for your game. The editor stores them; it does not change how the model looks. Number properties
+show in the Transform panel, the others below it.
+
+The ids `light_point` and `light_spot` are reserved: the editor adds them to the content browser under **Lights**
+(colour, intensity, range; the spot also has a cone and an aim angle in degrees). A level holds at most 8 lights.
+
+### Material colours
+
+The Details panel lists the material slots of the selected model by material name. Tick **Colour** on a slot to paint
+it; the level stores it in `materials` (`{ "Wood": "#a31b1b" }`). Name the materials of your models so the slots read
+well.
 
 ## Load a map
 
@@ -99,15 +115,16 @@ The editor works on a JSON level document:
   "objects": [
     { "id": "lamp_1", "type": "lamp", "position": [3, 0, 2], "rotation": [0, 1.57, 0], "scale": [1, 1, 1],
       "properties": { "color": "#ffe28a", "intensity": 2, "label": "", "on": true, "mode": "steady" },
-      "group": "group_1" }
+      "group": "group_1", "materials": { "Glass": "#ffffff" } }
   ]
 }
 ```
 
-Rotation is in radians (XYZ Euler); the Details panel shows degrees. `group` is present only on grouped objects.
+Rotation is in radians, Euler order YXZ; the Details panel edits the Y rotation in degrees. `name`, `group` and
+`materials` are present only when set.
 
 Give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
-`fileAdapter` does), and the Save and Load buttons use it. If the stored level cannot be loaded (invalid JSON, a type
+`fileAdapter` does), and the Open… and Save buttons use it. If the stored level cannot be loaded (invalid JSON, a type
 missing from the catalog, a network error), the editor shows the error and refuses to Save until a valid level is
 loaded, so a broken load never overwrites your data.
 
@@ -167,9 +184,10 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 | Ctrl/Cmd + D | Duplicate |
 | Ctrl/Cmd + Z, Shift + Ctrl/Cmd + Z or Ctrl + Y | Undo, redo |
 | Ctrl/Cmd + G, Shift + Ctrl/Cmd + G | Group, ungroup |
-| Ctrl/Cmd + S | Save |
+| Test button | Walk at eye height: W A S D, mouse to look, Esc to leave |
 
-Shortcuts work while the pointer is over the editor or focus is inside it, and not while a gizmo drag is in progress.
+Shortcuts listen on the window, as in the editor this kit comes from: they are ignored while typing in a field, during a
+gizmo drag, a fly or a test walk. Put one editor per page.
 
 ## Develop
 
@@ -182,3 +200,8 @@ npm run build      # dist/
 ```
 
 `node scripts/make-example-assets.mjs` regenerates the example models and heightmap.
+
+## Licence
+
+MIT. The bundled Barlow and JetBrains Mono fonts are under the SIL Open Font License; their licences ship in
+`src/editor/fonts/`.

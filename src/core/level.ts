@@ -1,13 +1,44 @@
 import type { Catalog, Level, LevelObject, ObjectType, PropertyDef, PropertyValue, Transform, Vec3 } from './types.js'
 
 export const LEVEL_VERSION = 1
+export const MAX_LIGHTS = 8
+const HEX = /^#[0-9a-f]{6}$/i
+
+const LIGHT_PROPERTIES: PropertyDef[] = [
+  { key: 'color', label: 'Colour', type: 'color', default: '#ffd9a0' },
+  { key: 'intensity', label: 'Intensity', type: 'number', default: 20, min: 0.1, max: 50 },
+  { key: 'range', label: 'Range m', type: 'number', default: 6, min: 0.5, max: 20 },
+]
+
+export const LIGHT_TYPES: ObjectType[] = [
+  { id: 'light_point', label: 'Point light', category: 'Lights', model: '', properties: LIGHT_PROPERTIES },
+  {
+    id: 'light_spot',
+    label: 'Spot light',
+    category: 'Lights',
+    model: '',
+    properties: [
+      ...LIGHT_PROPERTIES,
+      { key: 'angle', label: 'Cone °', type: 'number', default: 30, min: 5, max: 90 },
+      { key: 'pitch', label: 'Aim down °', type: 'number', default: 90, min: -90, max: 90 },
+    ],
+  },
+]
+
+export function isLight(typeId: string): boolean {
+  return LIGHT_TYPES.some((t) => t.id === typeId)
+}
+
+function typeById(catalog: Catalog, typeId: unknown): ObjectType | undefined {
+  return catalog.types.find((t) => t.id === typeId) ?? LIGHT_TYPES.find((t) => t.id === typeId)
+}
 
 export function emptyLevel(): Level {
   return { version: LEVEL_VERSION, objects: [] }
 }
 
 export function findType(catalog: Catalog, typeId: string): ObjectType {
-  const type = catalog.types.find((t) => t.id === typeId)
+  const type = typeById(catalog, typeId)
   if (!type) throw new Error(`Unknown object type "${typeId}"`)
   return type
 }
@@ -17,9 +48,11 @@ export function validateCatalog(catalog: Catalog): void {
   for (const type of catalog.types) {
     if (!type.id) throw new Error('Object type without id')
     if (seen.has(type.id)) throw new Error(`Duplicate object type "${type.id}"`)
+    if (isLight(type.id)) throw new Error(`Object type "${type.id}" is reserved for the built-in lights`)
     seen.add(type.id)
     if (!type.model) throw new Error(`Object type "${type.id}" has no model`)
     if (typeof type.label !== 'string' || typeof type.category !== 'string') throw new Error(`Object type "${type.id}" needs a text label and category`)
+    if (type.group !== undefined && typeof type.group !== 'string') throw new Error(`Object type "${type.id}" group must be text`)
     const keys = new Set<string>()
     for (const prop of type.properties ?? []) {
       if (keys.has(prop.key)) throw new Error(`Object type "${type.id}" declares "${prop.key}" twice`)
@@ -42,7 +75,7 @@ export function propertyError(def: PropertyDef, value: unknown): string | null {
     case 'boolean':
       return typeof value === 'boolean' ? null : `"${def.key}" must be true or false`
     case 'color':
-      return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? null : `"${def.key}" must be a #rrggbb color`
+      return typeof value === 'string' && HEX.test(value) ? null : `"${def.key}" must be a #rrggbb color`
     case 'select':
       return typeof value === 'string' && def.options.includes(value) ? null : `"${def.key}" must be one of ${def.options.join(', ')}`
     default:
@@ -63,6 +96,7 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
   const level = value as Partial<Level>
   if (level.version !== LEVEL_VERSION) return [`Unsupported level version ${String(level.version)}`]
   if (!Array.isArray(level.objects)) return ['Level has no objects array']
+  if (level.name !== undefined && typeof level.name !== 'string') return ['Level name must be text']
   const errors: string[] = []
   const ids = new Set<string>()
   level.objects.forEach((raw: unknown, index) => {
@@ -72,13 +106,19 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
     if (typeof obj.id !== 'string' || !obj.id) return errors.push(`${where}: missing id`)
     if (ids.has(obj.id)) errors.push(`${where}: duplicate id "${obj.id}"`)
     ids.add(obj.id)
-    const type = catalog.types.find((t) => t.id === obj.type)
+    const type = typeById(catalog, obj.type)
     if (!type) return errors.push(`${where}: unknown type "${String(obj.type)}"`)
     for (const key of ['position', 'rotation', 'scale'] as const) {
       if (!isVec3(obj[key])) errors.push(`${where}: ${key} must be three numbers`)
     }
     if (isVec3(obj.scale) && obj.scale.some((n) => n === 0)) errors.push(`${where}: scale cannot be 0`)
     if (obj.group !== undefined && typeof obj.group !== 'string') errors.push(`${where}: group must be text`)
+    if (obj.materials !== undefined) {
+      if (!isPlainObject(obj.materials)) errors.push(`${where}: materials must be an object`)
+      else for (const [slot, color] of Object.entries(obj.materials)) {
+        if (typeof color !== 'string' || !HEX.test(color)) errors.push(`${where}: material "${slot}" must be a #rrggbb color`)
+      }
+    }
     if (!isPlainObject(obj.properties)) return errors.push(`${where}: properties must be an object`)
     const defs = type.properties ?? []
     for (const def of defs) {
@@ -131,6 +171,21 @@ export function setProperty(level: Level, catalog: Catalog, id: string, key: str
   const error = propertyError(def, value)
   if (error) throw new Error(error)
   return { ...level, objects: level.objects.map((o) => (o.id === id ? { ...o, properties: { ...o.properties, [key]: value } } : o)) }
+}
+
+export function setMaterialColor(level: Level, id: string, slot: string, color: string | null): Level {
+  if (color !== null && !HEX.test(color)) throw new Error(`Material "${slot}" must be a #rrggbb color`)
+  return {
+    ...level,
+    objects: level.objects.map((o) => {
+      if (o.id !== id) return o
+      const { materials: current, ...rest } = o
+      const materials = { ...current }
+      if (color === null) delete materials[slot]
+      else materials[slot] = color
+      return Object.keys(materials).length ? { ...rest, materials } : rest
+    }),
+  }
 }
 
 export function removeObjects(level: Level, ids: readonly string[]): Level {

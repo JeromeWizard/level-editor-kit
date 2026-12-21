@@ -2,526 +2,891 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js'
-import type { Catalog, Level, Transform, Vec3 } from '../core/types.js'
-import { findType } from '../core/level.js'
+import type { Catalog, LevelObject, Transform, Vec3 } from '../core/types.js'
+import { findType, isLight } from '../core/level.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
+import { createPlacementGhost, DEFAULT_GHOST_COLOR } from './placementGhost.js'
+
+export interface PlacementRequest {
+  modelUrl: string | null
+  place: (position: Vec3) => void
+  cancel: () => void
+}
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale'
-export type SelectHow = 'replace' | 'toggle' | 'add' | 'member'
+export type SelectHow = 'replace' | 'toggle' | 'member'
 
-export interface SceneCallbacks {
-  place(typeId: string, position: Vec3): void
-  select(ids: string[], how: SelectHow): void
-  transform(transforms: Record<string, Transform>): void
-  placingEnded(): void
-  error(message: string): void
+interface CameraFocus {
+  fromPosition: THREE.Vector3
+  fromTarget: THREE.Vector3
+  toPosition: THREE.Vector3
+  toTarget: THREE.Vector3
+  elapsed: number
 }
 
-interface Placed {
-  root: THREE.Group
-  type: string
+interface PlacedObject {
+  object: THREE.Object3D | null
+  signature: string
 }
 
-const CLICK_SLOP = 4
-const MIN_SCALE = 0.001
-const FLY_SPEED = 8
-const LOOK_SPEED = 0.004
-const GHOST_OK = new THREE.MeshBasicMaterial({ color: '#3ddc84', transparent: true, opacity: 0.5, depthWrite: false })
-const GHOST_BAD = new THREE.MeshBasicMaterial({ color: '#ff4d4d', transparent: true, opacity: 0.5, depthWrite: false })
+const SKY_COLOR = 0x1d2233
+const FLY_SPEED = 6
+const FLY_FAST = 3
+const LOOK_SPEED = 0.003
+const CLICK_SLOP_PX = 5
+const GHOST_LIFT = 0.5
+const EYE_HEIGHT = 1.6
+const WALK_SPEED = 3.2
+const WALK_MARGIN = 0.25
+const MIN_SCALE = 0.05
+const STEP_UP = 0.6
+const FOCUS_S = 0.35
+const FOCUS_MARGIN = 1.3
+const FOCUS_MIN_DISTANCE = 0.8
+const FLY_KEYS: Record<string, THREE.Vector3> = {
+  KeyW: new THREE.Vector3(0, 0, -1),
+  KeyS: new THREE.Vector3(0, 0, 1),
+  KeyA: new THREE.Vector3(-1, 0, 0),
+  KeyD: new THREE.Vector3(1, 0, 0),
+  KeyE: new THREE.Vector3(0, 1, 0),
+  KeyQ: new THREE.Vector3(0, -1, 0),
+}
 
-function round(n: number): number {
-  return Math.round(n * 10000) / 10000
+export function eventTarget(event: Event): HTMLElement | null {
+  return (event.composedPath()[0] as HTMLElement | undefined) ?? null
+}
+
+export function isTypingTarget(event: Event): boolean {
+  const target = eventTarget(event)
+  return !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+}
+
+function lightHelper(color: string): THREE.Mesh {
+  const helper = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 8), new THREE.MeshBasicMaterial({ color }))
+  helper.name = 'LightHelper'
+  helper.userData.ownGeometry = true
+  return helper
+}
+
+function createLight(object: LevelObject): THREE.Group {
+  const group = new THREE.Group()
+  const color = String(object.properties.color)
+  const intensity = Number(object.properties.intensity)
+  const range = Number(object.properties.range)
+  if (object.type === 'light_point') group.add(new THREE.PointLight(color, intensity, range, 2))
+  else {
+    const pitch = THREE.MathUtils.degToRad(Number(object.properties.pitch))
+    const spot = new THREE.SpotLight(color, intensity, range, THREE.MathUtils.degToRad(Number(object.properties.angle)), 0.35, 2)
+    spot.target.position.set(0, -Math.sin(pitch), -Math.cos(pitch))
+    group.add(spot, spot.target)
+  }
+  group.add(lightHelper(color))
+  return group
+}
+
+function snapTo(value: number, step: number): number {
+  return step > 0 ? Number((Math.round(value / step) * step).toFixed(4)) : value
+}
+
+function round(value: number): number {
+  return Number(value.toFixed(4))
+}
+
+function signature(object: LevelObject): string {
+  return JSON.stringify([object.type, object.materials ?? null, isLight(object.type) ? object.properties : null])
+}
+
+function place(target: THREE.Object3D, object: LevelObject): void {
+  target.position.fromArray(object.position)
+  target.rotation.set(object.rotation[0], object.rotation[1], object.rotation[2], 'YXZ')
+  target.scale.fromArray(object.scale)
+}
+
+function paint(model: THREE.Object3D, colors: Record<string, string>): void {
+  const copies = new Map<THREE.Material, THREE.Material>()
+  model.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return
+    const swap = (material: THREE.Material): THREE.Material => {
+      const color = colors[material.name]
+      if (color === undefined || !('color' in material) || !(material.color instanceof THREE.Color)) return material
+      let copy = copies.get(material)
+      if (!copy) {
+        copy = material.clone()
+        ;(copy as THREE.MeshStandardMaterial).color.set(color)
+        copy.userData.ownMaterial = true
+        copies.set(material, copy)
+      }
+      return copy
+    }
+    node.material = Array.isArray(node.material) ? node.material.map(swap) : swap(node.material)
+  })
+}
+
+export function materialSlotsOf(object: THREE.Object3D): string[] {
+  const names = new Set<string>()
+  object.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) if (material.name) names.add(material.name)
+  })
+  return [...names].sort()
+}
+
+function releaseObject(object: THREE.Object3D): void {
+  object.removeFromParent()
+  object.traverse((node) => {
+    if (node instanceof THREE.Mesh) {
+      if (node.userData.ownGeometry) node.geometry.dispose()
+      for (const material of Array.isArray(node.material) ? node.material : [node.material]) if (material.userData.ownMaterial || node.userData.ownGeometry) material.dispose()
+    }
+    if (node instanceof THREE.Light) node.dispose()
+  })
+}
+
+function disposeTree(object: THREE.Object3D): void {
+  object.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return
+    node.geometry.dispose()
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose()
+      material.dispose()
+    }
+  })
 }
 
 export class EditorScene {
-  private readonly renderer = new THREE.WebGLRenderer({ antialias: true })
-  private readonly scene = new THREE.Scene()
-  private readonly camera = new THREE.PerspectiveCamera(55, 1, 0.1, 5000)
-  private readonly orbit: OrbitControls
-  private readonly gizmo: TransformControls
-  private readonly pivot = new THREE.Object3D()
-  private readonly raycaster = new THREE.Raycaster()
-  private readonly loader = new GLTFLoader()
-  private readonly models = new Map<string, Promise<THREE.Object3D>>()
-  private readonly placed = new Map<string, Placed>()
-  private readonly boxes = new Map<string, THREE.BoxHelper>()
-  private readonly keys = new Set<string>()
-  private readonly marquee = document.createElement('div')
+  readonly scene = new THREE.Scene()
+  readonly camera: THREE.PerspectiveCamera
+  readonly renderer: THREE.WebGLRenderer
+  readonly controls: OrbitControls
+  private readonly container: HTMLElement
   private readonly resizeObserver: ResizeObserver
+  private readonly envMap: THREE.Texture
   private readonly clock = new THREE.Clock()
-  private mapObject: THREE.Object3D | null = null
-  private grid: THREE.GridHelper | null = null
+  private readonly flyKeys = new Set<string>()
+  private readonly propsRoot = new THREE.Group()
+  private readonly placed = new Map<string, PlacedObject>()
+  private readonly models = new Map<string, Promise<THREE.Object3D>>()
+  private readonly loader = new GLTFLoader()
+  private readonly ghost = createPlacementGhost()
+  private readonly raycaster = new THREE.Raycaster()
+  private readonly ghostRest = new THREE.Vector3()
+  private readonly floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
+  private placement: PlacementRequest | null = null
   private bounds: Bounds | null = null
-  private selected: string[] = []
-  private hidden = new Set<string>()
-  private mode: GizmoMode = 'translate'
-  private ghost: { typeId: string; object: THREE.Object3D; point: Vec3 | null } | null = null
-  private down: { x: number; y: number; button: number; marquee: boolean; shift: boolean } | null = null
-  private dragStart: { pivot: THREE.Matrix4; roots: Map<string, THREE.Matrix4> } | null = null
+  private backdrop: THREE.Object3D | null = null
+  private grid: THREE.GridHelper | null = null
+  private mapToken = 0
+  private readonly gizmo: TransformControls
+  private readonly selectionBounds = new THREE.Box3()
+  private readonly selectionBox = new THREE.Box3Helper(this.selectionBounds, 0xffc94d)
+  private selectedIds: readonly string[] = []
+  private readonly pivot = new THREE.Object3D()
+  private groupDrag: Array<{ id: string; object: THREE.Object3D; relative: THREE.Matrix4 }> = []
+  private marquee: { x: number; y: number; box: HTMLDivElement } | null = null
+  private hiddenIds = new Set<string>()
+  private gizmoMode: GizmoMode = 'translate'
+  private gizmoDragging = false
+  private pressAt: { x: number; y: number } | null = null
+  private focus: CameraFocus | null = null
+  private translationSnap = 0.1
+  private rotationSnap = 0
   private flying = false
-  private frame = 0
+  private walking = false
+  private readonly cameraBeforeWalk = { position: new THREE.Vector3(), target: new THREE.Vector3() }
+  private frameId = 0
+  onSelect: (id: string | null, how: SelectHow) => void = () => {}
+  onBoxSelect: (ids: string[], additive: boolean) => void = () => {}
+  onTransformMany: (updates: Array<{ id: string; transform: Transform }>) => void = () => {}
+  onError: (message: string) => void = () => {}
+  onMaterials: (id: string, slots: string[]) => void = () => {}
+  onWalkEnd: () => void = () => {}
 
-  constructor(private readonly container: HTMLElement, private readonly catalog: Catalog, private readonly callbacks: SceneCallbacks) {
+  constructor(container: HTMLElement, private readonly catalog: Catalog) {
+    this.container = container
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.05, 200)
+    this.renderer = new THREE.WebGLRenderer({ antialias: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    container.append(this.renderer.domElement)
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.domElement.style.display = 'block'
-    this.marquee.style.cssText = 'position:absolute;border:1px solid #4da3ff;background:#4da3ff22;pointer-events:none;display:none'
-    container.append(this.marquee)
+    container.appendChild(this.renderer.domElement)
 
-    this.scene.background = new THREE.Color('#1d1f24')
-    this.scene.add(new THREE.HemisphereLight('#ffffff', '#445', 1.2))
-    const sun = new THREE.DirectionalLight('#ffffff', 2)
-    sun.position.set(30, 60, 20)
-    this.scene.add(sun, this.pivot)
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.controls.enableDamping = true
+    this.controls.dampingFactor = 0.1
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null }
+    this.controls.maxPolarAngle = Math.PI / 2 - 0.02
 
-    this.camera.position.set(20, 20, 20)
-    this.orbit = new OrbitControls(this.camera, this.renderer.domElement)
-    this.orbit.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null }
-    this.orbit.enableDamping = false
+    this.scene.background = new THREE.Color(SKY_COLOR)
+    this.scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x6d665c, 1.2))
+    const sun = new THREE.DirectionalLight(0xfff1dc, 1.4)
+    sun.position.set(6, 12, 8)
+    this.scene.add(sun)
+    const pmrem = new THREE.PMREMGenerator(this.renderer)
+    const room = new RoomEnvironment()
+    this.envMap = pmrem.fromScene(room, 0.04).texture
+    room.dispose()
+    pmrem.dispose()
+    this.scene.environment = this.envMap
+    this.scene.environmentIntensity = 0.45
 
+    this.propsRoot.name = 'LevelObjects'
+    this.ghost.root.visible = false
+    this.selectionBox.visible = false
+    this.selectionBox.raycast = () => {}
     this.gizmo = new TransformControls(this.camera, this.renderer.domElement)
-    this.scene.add(this.gizmo.getHelper())
-    this.gizmo.addEventListener('dragging-changed', (e) => this.onDragging(Boolean(e.value)))
-    this.gizmo.addEventListener('objectChange', () => this.onGizmoChange())
+    this.gizmo.addEventListener('dragging-changed', this.onGizmoDragging)
+    this.gizmo.addEventListener('objectChange', this.onGizmoChange)
+    this.scene.add(this.propsRoot, this.ghost.root, this.selectionBox, this.pivot, this.gizmo.getHelper())
 
-    const dom = this.renderer.domElement
-    dom.addEventListener('pointerdown', this.onMarqueeDown, { capture: true })
-    dom.addEventListener('pointerdown', this.onPointerDown)
-    dom.addEventListener('pointermove', this.onPointerMove)
-    dom.addEventListener('pointerup', this.onPointerUp)
-    dom.addEventListener('dblclick', this.onDoubleClick)
-    dom.addEventListener('contextmenu', (e) => e.preventDefault())
+    const el = this.renderer.domElement
+    el.addEventListener('pointerdown', this.onPlacePointerDown, { capture: true })
+    el.addEventListener('pointerdown', this.onMarqueePointerDown, { capture: true })
+    el.addEventListener('pointerdown', this.onPointerDown)
+    el.addEventListener('pointermove', this.onPointerMove)
+    el.addEventListener('pointerup', this.onPointerUp)
+    el.addEventListener('dblclick', this.onDoubleClick)
+    el.addEventListener('lostpointercapture', this.onLostPointerCapture)
+    el.addEventListener('contextmenu', this.onContextMenu)
     window.addEventListener('keydown', this.onKeyDown)
     window.addEventListener('keyup', this.onKeyUp)
-    window.addEventListener('blur', this.stopFlying)
-    dom.addEventListener('lostpointercapture', this.stopFlying)
-    this.resizeObserver = new ResizeObserver(() => this.resize())
+    window.addEventListener('blur', this.onBlur)
+    document.addEventListener('pointerlockchange', this.onPointerLockChange)
+    document.addEventListener('pointerlockerror', this.onPointerLockError)
+    document.addEventListener('mousemove', this.onWalkLook)
+    this.resizeObserver = new ResizeObserver(() => this.onResize())
     this.resizeObserver.observe(container)
-    this.resize()
-    this.renderer.setAnimationLoop(() => this.tick())
+    this.onResize()
+    this.animate()
   }
 
-  get isBusy(): boolean {
-    return this.flying || this.gizmo.dragging
+  get mapBounds(): Bounds | null {
+    return this.bounds
   }
 
   async setMap(map: EditorMap): Promise<void> {
+    const token = ++this.mapToken
     const object = await loadMapObject(map.source)
-    if (this.mapObject) disposeObject(this.mapObject, this.scene)
-    if (this.grid) disposeObject(this.grid, this.scene)
-    this.mapObject = object
+    if (token !== this.mapToken) return disposeTree(object)
+    if (this.backdrop) {
+      this.scene.remove(this.backdrop)
+      disposeTree(this.backdrop)
+    }
+    if (this.grid) {
+      this.scene.remove(this.grid)
+      this.grid.dispose()
+    }
+    this.backdrop = object
     this.scene.add(object)
     this.bounds = map.bounds ?? boundsOf(object)
-    const width = this.bounds.max[0] - this.bounds.min[0]
-    const depth = this.bounds.max[1] - this.bounds.min[1]
+    const { min, max } = this.bounds
+    const reach = Math.max(max[0] - min[0], max[1] - min[1])
     const cell = map.gridSize ?? 1
-    const size = Math.max(width, depth)
-    this.grid = new THREE.GridHelper(size, Math.max(1, Math.round(size / cell)), '#666', '#3a3a3a')
-    this.grid.position.set((this.bounds.min[0] + this.bounds.max[0]) / 2, 0.01, (this.bounds.min[1] + this.bounds.max[1]) / 2)
+    this.grid = new THREE.GridHelper(reach, Math.max(1, Math.round(reach / cell)), 0x55607a, 0x3a4258)
+    this.grid.position.set((min[0] + max[0]) / 2, 0.01, (min[1] + max[1]) / 2)
+    this.grid.raycast = () => {}
     this.scene.add(this.grid)
-    const sphere = new THREE.Box3().setFromObject(object).getBoundingSphere(new THREE.Sphere())
-    const radius = Math.max(sphere.radius, size / 2, 1)
-    this.orbit.target.copy(sphere.center)
-    this.camera.position.copy(sphere.center).add(new THREE.Vector3(radius, radius * 0.9, radius))
-    this.camera.lookAt(this.orbit.target)
+    this.camera.far = Math.max(200, reach * 4)
+    this.camera.updateProjectionMatrix()
+    this.controls.target.set((min[0] + max[0]) / 2, 0, (min[1] + max[1]) / 2)
+    this.camera.position.set(this.controls.target.x + reach * 0.4, reach * 0.6, this.controls.target.z + reach * 0.4)
+    this.controls.update()
   }
 
-  sync(level: Level): void {
-    const ids = new Set(level.objects.map((o) => o.id))
+  syncObjects(objects: readonly LevelObject[]): void {
+    const ids = new Set(objects.map((o) => o.id))
     for (const [id, entry] of this.placed) {
-      if (!ids.has(id)) {
-        this.scene.remove(entry.root)
-        this.placed.delete(id)
-      }
+      if (ids.has(id)) continue
+      if (entry.object) releaseObject(entry.object)
+      this.placed.delete(id)
     }
-    for (const object of level.objects) {
-      let entry = this.placed.get(object.id)
-      if (entry && entry.type !== object.type) {
-        this.scene.remove(entry.root)
-        entry = undefined
+    for (const object of objects) {
+      const sig = signature(object)
+      const entry = this.placed.get(object.id)
+      if (entry && entry.signature === sig) {
+        if (entry.object) place(entry.object, object)
+        continue
       }
-      if (!entry) {
-        entry = { root: new THREE.Group(), type: object.type }
-        entry.root.userData.levelId = object.id
-        this.placed.set(object.id, entry)
-        this.scene.add(entry.root)
-        this.fillWithModel(entry.root, object.type)
-      }
-      if (!this.dragStart) {
-        entry.root.position.fromArray(object.position)
-        entry.root.rotation.fromArray(object.rotation)
-        entry.root.scale.fromArray(object.scale)
-      }
-      entry.root.visible = !this.hidden.has(object.id)
+      if (entry?.object) releaseObject(entry.object)
+      const next: PlacedObject = { object: null, signature: sig }
+      this.placed.set(object.id, next)
+      this.loadPlaced(object, next).catch((error: unknown) => {
+        if (this.placed.get(object.id) === next) this.placed.delete(object.id)
+        this.onError(`${object.id}: ${error instanceof Error ? error.message : String(error)}`)
+      })
     }
-    this.select(this.selected.filter((id) => ids.has(id)))
-  }
-
-  select(ids: readonly string[]): void {
-    this.selected = [...ids]
-    for (const [id, box] of this.boxes) {
-      if (!this.selected.includes(id)) {
-        disposeObject(box, this.scene)
-        this.boxes.delete(id)
-      }
-    }
-    for (const id of this.selected) {
-      const entry = this.placed.get(id)
-      if (entry && !this.boxes.has(id)) {
-        const box = new THREE.BoxHelper(entry.root, '#ffb020')
-        this.boxes.set(id, box)
-        this.scene.add(box)
-      }
-    }
-    this.attachGizmo()
-  }
-
-  setHidden(ids: readonly string[]): void {
-    this.hidden = new Set(ids)
-    for (const [id, entry] of this.placed) entry.root.visible = !this.hidden.has(id)
-    this.attachGizmo()
-  }
-
-  setGizmoMode(mode: GizmoMode): void {
-    this.mode = mode
-    if (mode !== 'select') this.gizmo.setMode(mode)
-    this.attachGizmo()
-  }
-
-  setSnaps(translation: number, rotationDegrees: number, scale: number): void {
-    this.gizmo.setTranslationSnap(translation || null)
-    this.gizmo.setRotationSnap(rotationDegrees ? THREE.MathUtils.degToRad(rotationDegrees) : null)
-    this.gizmo.setScaleSnap(scale || null)
-  }
-
-  beginPlacing(typeId: string): void {
-    this.cancelPlacing(false)
-    const object = new THREE.Group()
-    this.ghost = { typeId, object, point: null }
-    object.visible = false
-    this.scene.add(object)
-    this.fillWithModel(object, typeId, true)
-  }
-
-  cancelPlacing(notify = true): void {
-    if (!this.ghost) return
-    this.scene.remove(this.ghost.object)
-    this.ghost = null
-    if (notify) this.callbacks.placingEnded()
-  }
-
-  focus(ids: readonly string[]): void {
-    const box = new THREE.Box3()
-    const roots = ids.length ? ids.map((id) => this.placed.get(id)?.root).filter((r) => r !== undefined) : [...this.placed.values()].map((e) => e.root)
-    for (const root of roots) box.expandByObject(root)
-    if (box.isEmpty()) return
-    const sphere = box.getBoundingSphere(new THREE.Sphere())
-    const direction = this.camera.position.clone().sub(this.orbit.target).normalize()
-    this.orbit.target.copy(sphere.center)
-    this.camera.position.copy(sphere.center).addScaledVector(direction, Math.max(sphere.radius * 2.5, 2))
-  }
-
-  dispose(): void {
-    this.renderer.setAnimationLoop(null)
-    this.resizeObserver.disconnect()
-    window.removeEventListener('keydown', this.onKeyDown)
-    window.removeEventListener('keyup', this.onKeyUp)
-    window.removeEventListener('blur', this.stopFlying)
-    this.gizmo.dispose()
-    this.orbit.dispose()
-    this.scene.traverse((child) => disposeObject(child))
-    for (const model of this.models.values()) void model.then((m) => disposeObject(m), () => undefined)
-    this.renderer.dispose()
-    this.renderer.forceContextLoss()
-    this.renderer.domElement.remove()
-    this.marquee.remove()
+    this.attachSelection()
   }
 
   private model(url: string): Promise<THREE.Object3D> {
     let model = this.models.get(url)
     if (!model) {
       model = this.loader.loadAsync(url).then((gltf) => gltf.scene)
+      model.catch(() => this.models.delete(url))
       this.models.set(url, model)
     }
     return model
   }
 
-  private fillWithModel(target: THREE.Group, typeId: string, ghost = false): void {
-    const url = findType(this.catalog, typeId).model
-    this.model(url).then(
-      (model) => {
-        const copy = cloneModel(model)
-        if (ghost) copy.traverse((child) => {
-          if (child instanceof THREE.Mesh) child.material = GHOST_OK
-        })
-        target.add(copy)
-      },
-      (error: unknown) => {
-        target.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: '#ff00ff', wireframe: true })))
-        this.callbacks.error(`Could not load model ${url} for "${typeId}": ${error instanceof Error ? error.message : String(error)}`)
-      },
-    )
+  private async createObject(object: LevelObject): Promise<THREE.Object3D> {
+    if (isLight(object.type)) return createLight(object)
+    const url = findType(this.catalog, object.type).model
+    const model = cloneModel(await this.model(url))
+    if (object.materials) paint(model, object.materials)
+    return model
   }
 
-  private visibleRoots(): THREE.Group[] {
-    return [...this.placed.values()].filter((e) => e.root.visible).map((e) => e.root)
+  private async loadPlaced(level: LevelObject, entry: PlacedObject): Promise<void> {
+    const object = await this.createObject(level)
+    if (this.placed.get(level.id) !== entry) return releaseObject(object)
+    object.name = level.id
+    object.userData.levelObjectId = level.id
+    object.userData.light = isLight(level.type)
+    place(object, level)
+    object.visible = !this.hiddenIds.has(level.id)
+    entry.object = object
+    this.propsRoot.add(object)
+    if (!isLight(level.type)) this.onMaterials(level.id, materialSlotsOf(object))
+    if (this.selectedIds.includes(level.id)) this.attachSelection()
   }
 
-  private attachGizmo(): void {
-    const roots = this.selected.map((id) => this.placed.get(id)?.root).filter((r): r is THREE.Group => r !== undefined && r.visible)
-    if (this.mode === 'select' || roots.length === 0) {
-      this.gizmo.detach()
-      return
+  setHidden(ids: readonly string[]): void {
+    this.hiddenIds = new Set(ids)
+    for (const [id, { object }] of this.placed) if (object) object.visible = !this.hiddenIds.has(id)
+  }
+
+  select(ids: readonly string[]): void {
+    this.selectedIds = ids
+    this.attachSelection()
+  }
+
+  setGizmoMode(mode: GizmoMode): void {
+    this.gizmoMode = mode
+    if (mode !== 'select') {
+      this.gizmo.setMode(mode)
+      this.gizmo.showX = mode !== 'rotate'
+      this.gizmo.showZ = mode !== 'rotate'
+      this.gizmo.showY = true
     }
-    const first = roots[0]!
-    this.pivot.position.copy(first.position)
-    if (roots.length === 1) {
-      this.pivot.quaternion.copy(first.quaternion)
-      this.pivot.scale.copy(first.scale)
-    } else {
-      this.pivot.quaternion.identity()
-      this.pivot.scale.set(1, 1, 1)
-    }
-    this.pivot.updateMatrixWorld()
-    this.gizmo.attach(this.pivot)
+    this.attachSelection()
   }
 
-  private onDragging(dragging: boolean): void {
-    this.orbit.enabled = !dragging
-    if (dragging) {
+  setSnaps(translation: number, rotationDegrees: number, scale: number): void {
+    this.translationSnap = translation
+    this.gizmo.setTranslationSnap(translation > 0 ? translation : null)
+    this.rotationSnap = THREE.MathUtils.degToRad(rotationDegrees)
+    this.gizmo.setScaleSnap(scale > 0 ? scale : null)
+  }
+
+  private selectedObjects(): Array<{ id: string; object: THREE.Object3D }> {
+    return this.selectedIds.flatMap((id) => {
+      const object = this.placed.get(id)?.object
+      return object ? [{ id, object }] : []
+    })
+  }
+
+  private updateSelectionBox(): void {
+    const selected = this.selectedObjects()
+    this.selectionBounds.makeEmpty()
+    for (const { object } of selected) this.selectionBounds.expandByObject(object)
+    this.selectionBox.visible = selected.length > 0
+  }
+
+  private attachSelection(): void {
+    if (this.walking) return
+    this.updateSelectionBox()
+    const selected = this.selectedObjects()
+    if (selected.length === 1 && this.gizmoMode !== 'select') this.gizmo.attach(selected[0]!.object)
+    else if (selected.length > 1 && this.gizmoMode !== 'select' && this.gizmoMode !== 'scale') {
+      const center = this.selectionBounds.getCenter(new THREE.Vector3())
+      this.pivot.position.set(center.x, this.selectionBounds.min.y, center.z)
+      this.pivot.rotation.set(0, 0, 0)
       this.pivot.updateMatrixWorld()
-      const roots = new Map<string, THREE.Matrix4>()
-      for (const id of this.selected) {
-        const root = this.placed.get(id)?.root
-        if (root?.visible) roots.set(id, root.matrix.clone())
-      }
-      this.dragStart = { pivot: this.pivot.matrixWorld.clone().invert(), roots }
+      this.gizmo.attach(this.pivot)
+    } else this.gizmo.detach()
+  }
+
+  private updateOrbitEnabled(): void {
+    this.controls.enabled = !this.flying && !this.gizmoDragging && !this.marquee
+  }
+
+  private readonly onGizmoDragging = (event: { value: unknown }): void => {
+    this.gizmoDragging = event.value === true
+    this.updateOrbitEnabled()
+    if (this.selectedIds.length > 1) {
+      this.dragGroup()
       return
     }
-    const start = this.dragStart
-    this.dragStart = null
-    if (!start) return
-    const transforms: Record<string, Transform> = {}
-    for (const [id, matrix] of start.roots) {
-      const root = this.placed.get(id)?.root
-      if (!root || root.matrix.equals(matrix)) continue
-      transforms[id] = {
-        position: root.position.toArray().map(round) as Vec3,
-        rotation: [round(root.rotation.x), round(root.rotation.y), round(root.rotation.z)],
-        scale: root.scale.toArray().map(round) as Vec3,
-      }
-    }
-    if (Object.keys(transforms).length) this.callbacks.transform(transforms)
+    const selected = this.selectedObjects()[0]
+    if (!selected || this.gizmoDragging) return
+    this.onTransformMany([{ id: selected.id, transform: this.clampedTransform(selected.object) }])
   }
 
-  private onGizmoChange(): void {
-    if (!this.dragStart) return
+  private dragGroup(): void {
+    if (this.gizmoDragging) {
+      const toPivot = this.pivot.matrixWorld.clone().invert()
+      this.groupDrag = this.selectedObjects().map(({ id, object }) => ({ id, object, relative: toPivot.clone().multiply(object.matrixWorld) }))
+      return
+    }
+    const moved = this.groupDrag
+    this.groupDrag = []
+    this.onTransformMany(moved.map(({ id, object }) => ({ id, transform: this.clampedTransform(object) })))
+    this.attachSelection()
+  }
+
+  private moveGroup(): void {
+    if (this.gizmoMode === 'rotate') {
+      const yaw = new THREE.Euler().setFromQuaternion(this.pivot.quaternion, 'YXZ').y
+      this.pivot.rotation.set(0, this.rotationSnap > 0 ? Math.round(yaw / this.rotationSnap) * this.rotationSnap : yaw, 0)
+    }
     this.pivot.updateMatrixWorld()
-    const delta = this.pivot.matrixWorld.clone().multiply(this.dragStart.pivot)
-    for (const [id, start] of this.dragStart.roots) {
-      const root = this.placed.get(id)?.root
-      if (!root) continue
-      root.matrix.copy(delta).multiply(start)
-      root.matrix.decompose(root.position, root.quaternion, root.scale)
-      this.clampToBounds(root.position)
-      for (const axis of ['x', 'y', 'z'] as const) {
-        if (Math.abs(root.scale[axis]) < MIN_SCALE) root.scale[axis] = Math.sign(root.scale[axis]) * MIN_SCALE || MIN_SCALE
-      }
-      root.updateMatrix()
+    const fromRoot = this.propsRoot.matrixWorld.clone().invert().multiply(this.pivot.matrixWorld)
+    for (const { object, relative } of this.groupDrag) {
+      fromRoot.clone().multiply(relative).decompose(object.position, object.quaternion, object.scale)
+      object.rotation.setFromQuaternion(object.quaternion, 'YXZ')
+      object.updateMatrixWorld()
+    }
+    this.updateSelectionBox()
+  }
+
+  private readonly onGizmoChange = (): void => {
+    if (this.selectedIds.length > 1) {
+      if (this.groupDrag.length) this.moveGroup()
+      return
+    }
+    const object = this.selectedObjects()[0]?.object
+    if (!object) return
+    if (this.gizmoMode === 'scale') object.scale.max(new THREE.Vector3(MIN_SCALE, MIN_SCALE, MIN_SCALE))
+    if (this.gizmoMode === 'rotate') {
+      const euler = new THREE.Euler().setFromQuaternion(object.quaternion, 'YXZ')
+      const yaw = this.rotationSnap > 0 ? Math.round(euler.y / this.rotationSnap) * this.rotationSnap : euler.y
+      object.rotation.set(euler.x, yaw, euler.z, 'YXZ')
+    }
+    this.updateSelectionBox()
+  }
+
+  private clampedTransform(object: THREE.Object3D): Transform {
+    const euler = new THREE.Euler().setFromQuaternion(object.quaternion, 'YXZ')
+    const x = this.bounds ? THREE.MathUtils.clamp(object.position.x, this.bounds.min[0], this.bounds.max[0]) : object.position.x
+    const z = this.bounds ? THREE.MathUtils.clamp(object.position.z, this.bounds.min[1], this.bounds.max[1]) : object.position.z
+    return {
+      position: [round(x), round(object.position.y), round(z)],
+      rotation: [round(euler.x), round(euler.y), round(euler.z)],
+      scale: [round(object.scale.x), round(object.scale.y), round(object.scale.z)],
     }
   }
 
-  private clampToBounds(position: THREE.Vector3): void {
-    if (!this.bounds) return
-    position.x = THREE.MathUtils.clamp(position.x, this.bounds.min[0], this.bounds.max[0])
-    position.z = THREE.MathUtils.clamp(position.z, this.bounds.min[1], this.bounds.max[1])
-  }
-
-  private inBounds(point: Vec3): boolean {
-    if (!this.bounds) return false
-    return point[0] >= this.bounds.min[0] && point[0] <= this.bounds.max[0] && point[2] >= this.bounds.min[1] && point[2] <= this.bounds.max[1]
-  }
-
-  private setPointer(event: MouseEvent): void {
+  private setRay(event: MouseEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect()
-    this.raycaster.setFromCamera(new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1), this.camera)
+    const ndc = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1)
+    this.raycaster.setFromCamera(ndc, this.camera)
   }
 
-  private surfacePoint(event: MouseEvent): Vec3 | null {
-    this.setPointer(event)
-    const targets = [...this.visibleRoots(), ...(this.mapObject ? [this.mapObject] : [])]
-    const hit = this.raycaster.intersectObjects(targets, true)[0]
-    return hit ? [round(hit.point.x), round(hit.point.y), round(hit.point.z)] : null
+  private pickObject(event: MouseEvent): string | null {
+    this.setRay(event)
+    for (const hit of this.raycaster.intersectObject(this.propsRoot, true)) {
+      let node: THREE.Object3D | null = hit.object
+      while (node && node.userData.levelObjectId === undefined) node = node.parent
+      if (node && !this.hiddenIds.has(node.userData.levelObjectId as string)) return node.userData.levelObjectId as string
+    }
+    return null
   }
 
-  private pick(event: MouseEvent): string | null {
-    this.setPointer(event)
-    let object: THREE.Object3D | null = this.raycaster.intersectObjects(this.visibleRoots(), true)[0]?.object ?? null
-    while (object && object.userData.levelId === undefined) object = object.parent
-    return (object?.userData.levelId as string | undefined) ?? null
+  beginPlacing(request: PlacementRequest): void {
+    this.placement = request
+    this.ghost.resetFeedback()
+    this.ghost.showPlaceholder(DEFAULT_GHOST_COLOR)
+    if (request.modelUrl) void this.ghost.upgradeToModel(request.modelUrl, DEFAULT_GHOST_COLOR, () => this.placement === request)
+    this.ghost.root.visible = false
+  }
+
+  cancelPlacing(): void {
+    const request = this.placement
+    this.placement = null
+    this.ghost.root.visible = false
+    request?.cancel()
+  }
+
+  get placing(): boolean {
+    return this.placement !== null
+  }
+
+  private groundBelow(x: number, fromY: number, z: number): number | null {
+    if (!this.backdrop) return null
+    this.raycaster.set(new THREE.Vector3(x, fromY, z), new THREE.Vector3(0, -1, 0))
+    const hit = this.raycaster.intersectObject(this.backdrop, true)[0]
+    return hit ? Number(hit.point.y.toFixed(4)) : null
+  }
+
+  private surfacePoint(event: PointerEvent): Vec3 | null {
+    this.setRay(event)
+    if (!this.backdrop) return null
+    const hit = this.raycaster.intersectObject(this.backdrop, true)[0]
+    if (!hit) return null
+    return [snapTo(hit.point.x, this.translationSnap), Number(hit.point.y.toFixed(4)), snapTo(hit.point.z, this.translationSnap)]
+  }
+
+  private insideBounds(point: Vec3): boolean {
+    if (!this.bounds) return false
+    const { min, max } = this.bounds
+    return point[0] >= min[0] && point[0] <= max[0] && point[2] >= min[1] && point[2] <= max[1]
+  }
+
+  private readonly onPlacePointerDown = (event: PointerEvent): void => {
+    if (!this.placement || event.button !== 0) return
+    const point = this.surfacePoint(event)
+    if (!point) return
+    event.stopImmediatePropagation()
+    if (!this.insideBounds(point)) {
+      this.ghost.deny()
+      return
+    }
+    const { place: placeAt } = this.placement
+    this.placement = null
+    this.ghost.root.visible = false
+    placeAt(point)
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.button === 2) {
-      this.flying = true
-      this.orbit.enabled = false
-      this.renderer.domElement.setPointerCapture(event.pointerId)
-      return
-    }
-    if (event.button !== 0 || this.gizmo.dragging || this.isMarquee(event)) return
-    this.down = { x: event.clientX, y: event.clientY, button: event.button, marquee: false, shift: event.shiftKey }
-  }
-
-  private isMarquee(event: PointerEvent): boolean {
-    return event.button === 0 && (event.metaKey || event.ctrlKey) && !this.ghost
-  }
-
-  private readonly onMarqueeDown = (event: PointerEvent): void => {
-    if (!this.isMarquee(event)) return
-    this.down = { x: event.clientX, y: event.clientY, button: event.button, marquee: true, shift: event.shiftKey }
-    this.orbit.enabled = false
+    if (this.walking) return
+    if (event.button === 0) this.pressAt = this.gizmo.dragging ? null : { x: event.clientX, y: event.clientY }
+    if (event.button !== 2) return
+    this.focus = null
+    this.flying = true
+    this.updateOrbitEnabled()
     this.renderer.domElement.setPointerCapture(event.pointerId)
   }
 
   private readonly onPointerMove = (event: PointerEvent): void => {
-    if (this.flying) {
-      const euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ')
-      euler.y -= event.movementX * LOOK_SPEED
-      euler.x = THREE.MathUtils.clamp(euler.x - event.movementY * LOOK_SPEED, -1.5, 1.5)
-      this.camera.quaternion.setFromEuler(euler)
+    if (this.marquee) {
+      this.updateMarquee(event)
       return
     }
-    if (this.down?.marquee) {
-      const rect = this.container.getBoundingClientRect()
-      const left = Math.min(this.down.x, event.clientX) - rect.left
-      const top = Math.min(this.down.y, event.clientY) - rect.top
-      Object.assign(this.marquee.style, {
-        display: 'block',
-        left: `${left}px`,
-        top: `${top}px`,
-        width: `${Math.abs(event.clientX - this.down.x)}px`,
-        height: `${Math.abs(event.clientY - this.down.y)}px`,
-      })
-      return
-    }
-    if (!this.ghost) return
-    const point = this.surfacePoint(event)
-    this.ghost.point = point
-    this.ghost.object.visible = point !== null
-    if (!point) return
-    this.ghost.object.position.fromArray(point)
-    const material = this.inBounds(point) ? GHOST_OK : GHOST_BAD
-    this.ghost.object.traverse((child) => {
-      if (child instanceof THREE.Mesh) child.material = material
-    })
-  }
-
-  private readonly onPointerUp = (event: PointerEvent): void => {
-    if (event.button === 2 && this.flying) return this.stopFlying()
-    const down = this.down
-    this.down = null
-    if (!down || event.button !== 0) return
-    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y) > CLICK_SLOP
-    if (down.marquee) {
-      this.orbit.enabled = true
-      this.marquee.style.display = 'none'
-      if (moved) this.callbacks.select(this.idsInRect(down.x, down.y, event.clientX, event.clientY), down.shift ? 'add' : 'replace')
-      return
-    }
-    if (moved) return
-    if (this.ghost) {
+    if (this.placement && !this.flying) {
       const point = this.surfacePoint(event)
-      if (point && this.inBounds(point)) {
-        const typeId = this.ghost.typeId
-        this.cancelPlacing()
-        this.callbacks.place(typeId, point)
+      this.ghost.root.visible = point !== null
+      if (point) {
+        this.ghostRest.set(point[0], point[1] + GHOST_LIFT, point[2])
+        this.ghost.root.position.copy(this.ghostRest)
+        this.ghost.setValid(this.insideBounds(point))
       }
       return
     }
-    const id = this.pick(event)
-    const how: SelectHow = event.altKey ? 'member' : event.shiftKey ? 'toggle' : 'replace'
-    this.callbacks.select(id ? [id] : [], how)
+    if (!this.flying) return
+    if ((event.buttons & 2) === 0) {
+      this.stopFlying()
+      return
+    }
+    const look = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ')
+    look.y -= event.movementX * LOOK_SPEED
+    look.x = THREE.MathUtils.clamp(look.x - event.movementY * LOOK_SPEED, -Math.PI / 2 + 0.01, Math.PI / 2 - 0.01)
+    this.camera.quaternion.setFromEuler(look)
   }
 
-  private readonly stopFlying = (): void => {
-    if (!this.flying) return
-    this.flying = false
-    this.keys.clear()
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion)
-    this.orbit.target.copy(this.camera.position).addScaledVector(forward, this.camera.position.distanceTo(this.orbit.target))
-    this.orbit.enabled = true
+  private readonly onPointerUp = (event: PointerEvent): void => {
+    if (this.marquee) {
+      if (event.button === 0) this.endMarquee(event)
+      return
+    }
+    if (event.button === 0) this.endClick(event)
+    if (event.button !== 2 || !this.flying) return
+    this.stopFlying()
+  }
+
+  private endClick(event: PointerEvent): void {
+    const press = this.pressAt
+    this.pressAt = null
+    if (!press) return
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_SLOP_PX) return
+    this.onSelect(this.pickObject(event), event.shiftKey ? 'toggle' : event.altKey ? 'member' : 'replace')
+  }
+
+  private readonly onMarqueePointerDown = (event: PointerEvent): void => {
+    if (this.walking || this.placement || event.button !== 0 || !(event.ctrlKey || event.metaKey)) return
+    event.stopImmediatePropagation()
+    const box = document.createElement('div')
+    box.style.cssText = 'position:fixed;pointer-events:none;border:1px solid #ffc94d;background:rgba(255,201,77,0.12);z-index:50'
+    document.body.appendChild(box)
+    this.marquee = { x: event.clientX, y: event.clientY, box }
+    this.updateMarquee(event)
+    this.updateOrbitEnabled()
+    this.renderer.domElement.setPointerCapture(event.pointerId)
+  }
+
+  private marqueeRect(event: PointerEvent): { left: number; top: number; right: number; bottom: number } {
+    const { x, y } = this.marquee!
+    return { left: Math.min(x, event.clientX), top: Math.min(y, event.clientY), right: Math.max(x, event.clientX), bottom: Math.max(y, event.clientY) }
+  }
+
+  private updateMarquee(event: PointerEvent): void {
+    const { left, top, right, bottom } = this.marqueeRect(event)
+    Object.assign(this.marquee!.box.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
+  }
+
+  private endMarquee(event: PointerEvent | null): void {
+    const marquee = this.marquee
+    if (!marquee) return
+    const rect = event && this.marqueeRect(event)
+    marquee.box.remove()
+    this.marquee = null
+    this.updateOrbitEnabled()
+    if (!event || !rect) return
+    const { left, top, right, bottom } = rect
+    const canvas = this.renderer.domElement.getBoundingClientRect()
+    const center = new THREE.Vector3()
+    const inside: string[] = []
+    for (const [id, { object }] of this.placed) {
+      if (!object?.visible) continue
+      const box = new THREE.Box3().setFromObject(object)
+      if (box.isEmpty()) continue
+      box.getCenter(center).project(this.camera)
+      const x = canvas.left + ((center.x + 1) / 2) * canvas.width
+      const y = canvas.top + ((1 - center.y) / 2) * canvas.height
+      if (center.z < 1 && x >= left && x <= right && y >= top && y <= bottom) inside.push(id)
+    }
+    this.onBoxSelect(inside, event.shiftKey)
   }
 
   private readonly onDoubleClick = (event: MouseEvent): void => {
-    const id = this.pick(event)
-    if (id) this.focus([id])
+    if (this.walking || this.flying || this.placement) return
+    const id = this.pickObject(event)
+    if (!id) return
+    this.onSelect(id, event.altKey ? 'member' : 'replace')
+    this.frame([id])
   }
 
-  private idsInRect(x1: number, y1: number, x2: number, y2: number): string[] {
-    const rect = this.renderer.domElement.getBoundingClientRect()
-    const [left, right, top, bottom] = [Math.min(x1, x2), Math.max(x1, x2), Math.min(y1, y2), Math.max(y1, y2)]
-    const ids: string[] = []
-    for (const [id, entry] of this.placed) {
-      if (!entry.root.visible) continue
-      const box = new THREE.Box3().setFromObject(entry.root)
-      if (box.isEmpty()) continue
-      const p = box.getCenter(new THREE.Vector3()).project(this.camera)
-      if (p.z > 1) continue
-      const x = rect.left + ((p.x + 1) / 2) * rect.width
-      const y = rect.top + ((1 - p.y) / 2) * rect.height
-      if (x >= left && x <= right && y >= top && y <= bottom) ids.push(id)
+  private frame(ids: readonly string[]): void {
+    const bounds = new THREE.Box3()
+    for (const id of ids) {
+      this.placed.get(id)?.object?.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) bounds.expandByObject(child)
+      })
     }
-    return ids
+    if (bounds.isEmpty()) return
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere())
+    const halfFov = THREE.MathUtils.degToRad(this.camera.fov / 2)
+    const fitting = Math.min(halfFov, Math.atan(Math.tan(halfFov) * this.camera.aspect))
+    const distance = Math.max(FOCUS_MIN_DISTANCE, (sphere.radius * FOCUS_MARGIN) / Math.sin(fitting))
+    const forward = this.camera.getWorldDirection(new THREE.Vector3())
+    this.camera.far = Math.max(this.camera.far, distance * 4)
+    this.camera.updateProjectionMatrix()
+    this.focus = {
+      fromPosition: this.camera.position.clone(),
+      fromTarget: this.controls.target.clone(),
+      toPosition: sphere.center.clone().addScaledVector(forward, -distance),
+      toTarget: sphere.center.clone(),
+      elapsed: 0,
+    }
   }
+
+  private glide(dt: number): void {
+    const focus = this.focus!
+    focus.elapsed = Math.min(FOCUS_S, focus.elapsed + dt)
+    const t = focus.elapsed / FOCUS_S
+    const eased = 1 - (1 - t) ** 3
+    this.camera.position.lerpVectors(focus.fromPosition, focus.toPosition, eased)
+    this.controls.target.lerpVectors(focus.fromTarget, focus.toTarget, eased)
+    this.camera.lookAt(this.controls.target)
+    if (t === 1) this.focus = null
+  }
+
+  get isFlying(): boolean {
+    return this.flying
+  }
+
+  get isWalking(): boolean {
+    return this.walking
+  }
+
+  get isTransforming(): boolean {
+    return this.gizmoDragging
+  }
+
+  private pointerLocked(): boolean {
+    const el = this.renderer.domElement
+    return (el.getRootNode() as Document | ShadowRoot).pointerLockElement === el
+  }
+
+  private aimedGround(): THREE.Vector3 | null {
+    if (!this.backdrop) return null
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera)
+    return this.raycaster.intersectObject(this.backdrop, true)[0]?.point ?? null
+  }
+
+  async startWalk(): Promise<boolean> {
+    if (this.walking || !this.bounds) return false
+    const start = this.aimedGround()
+    if (!start) {
+      this.onError('Aim the view at the ground of the map to start walking there.')
+      return false
+    }
+    this.cancelPlacing()
+    this.focus = null
+    this.cameraBeforeWalk.position.copy(this.camera.position)
+    this.cameraBeforeWalk.target.copy(this.controls.target)
+    this.walking = true
+    this.controls.enabled = false
+    this.gizmo.detach()
+    this.selectionBox.visible = false
+    this.camera.position.set(start.x, start.y + EYE_HEIGHT, start.z)
+    this.camera.rotation.set(0, 0, 0, 'YXZ')
+    try {
+      await this.renderer.domElement.requestPointerLock()
+    } catch (error) {
+      this.onError(`Mouse look needs pointer lock (${error instanceof Error ? error.message : String(error)}). WASD still walks, Escape leaves.`)
+    }
+    return true
+  }
+
+  private readonly onPointerLockError = (): void => {
+    if (this.walking) this.onError('Mouse look needs pointer lock, which the browser refused. WASD still walks, Escape leaves.')
+  }
+
+  stopWalk(): void {
+    if (!this.walking) return
+    this.walking = false
+    this.flyKeys.clear()
+    if (this.pointerLocked()) document.exitPointerLock()
+    this.camera.position.copy(this.cameraBeforeWalk.position)
+    this.controls.target.copy(this.cameraBeforeWalk.target)
+    this.camera.lookAt(this.controls.target)
+    this.updateOrbitEnabled()
+    this.attachSelection()
+    this.onWalkEnd()
+  }
+
+  private readonly onPointerLockChange = (): void => {
+    if (this.walking && !this.pointerLocked()) this.stopWalk()
+  }
+
+  private readonly onWalkLook = (event: MouseEvent): void => {
+    if (!this.walking) return
+    const look = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ')
+    look.y -= event.movementX * LOOK_SPEED
+    look.x = THREE.MathUtils.clamp(look.x - event.movementY * LOOK_SPEED, -1.2, 1.2)
+    look.z = 0
+    this.camera.quaternion.setFromEuler(look)
+  }
+
+  private walk(dt: number): void {
+    if (!this.bounds) return
+    const move = new THREE.Vector3()
+    for (const code of this.flyKeys) if (FLY_KEYS[code] && FLY_KEYS[code].y === 0) move.add(FLY_KEYS[code])
+    if (move.lengthSq() > 0) {
+      const yaw = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ').y
+      move.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).multiplyScalar(WALK_SPEED * dt)
+      this.camera.position.add(move)
+    }
+    const { min, max } = this.bounds
+    const x = THREE.MathUtils.clamp(this.camera.position.x, min[0] + WALK_MARGIN, max[0] - WALK_MARGIN)
+    const z = THREE.MathUtils.clamp(this.camera.position.z, min[1] + WALK_MARGIN, max[1] - WALK_MARGIN)
+    const ground = this.groundBelow(x, this.camera.position.y - EYE_HEIGHT + STEP_UP, z)
+    this.camera.position.set(x, ground === null ? this.camera.position.y : ground + EYE_HEIGHT, z)
+  }
+
+  private readonly onLostPointerCapture = (): void => {
+    if (this.flying) this.stopFlying()
+    this.endMarquee(null)
+  }
+
+  private readonly onContextMenu = (event: Event): void => event.preventDefault()
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    if (this.flying) this.keys.add(event.code)
-    else if (event.code === 'Escape') this.cancelPlacing()
+    if (event.metaKey || event.ctrlKey) return
+    if (this.flying || this.walking) event.preventDefault()
+    else if (isTypingTarget(event)) return
+    if (event.code === 'Escape' && this.walking) this.stopWalk()
+    if (event.code === 'Escape' && this.placement) this.cancelPlacing()
+    if (event.code === 'KeyF' && this.selectedIds.length && !this.flying && !this.walking) this.frame(this.selectedIds)
+    if (event.code in FLY_KEYS || event.code === 'ShiftLeft' || event.code === 'ShiftRight') this.flyKeys.add(event.code)
   }
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
-    this.keys.delete(event.code)
+    if (event.key === 'Meta') this.flyKeys.clear()
+    this.flyKeys.delete(event.code)
+  }
+
+  private readonly onBlur = (): void => {
+    this.flyKeys.clear()
+    if (this.flying) this.stopFlying()
+  }
+
+  private stopFlying(): void {
+    this.flying = false
+    const forward = this.camera.getWorldDirection(new THREE.Vector3())
+    const onFloor = new THREE.Ray(this.camera.position, forward).intersectPlane(this.floorPlane, new THREE.Vector3())
+    if (onFloor) this.controls.target.copy(onFloor)
+    else this.controls.target.copy(this.camera.position).add(forward.setY(0).normalize().multiplyScalar(3))
+    this.updateOrbitEnabled()
   }
 
   private fly(dt: number): void {
-    const move = new THREE.Vector3(
-      Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
-      Number(this.keys.has('KeyE')) - Number(this.keys.has('KeyQ')),
-      Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW')),
-    )
+    const move = new THREE.Vector3()
+    for (const code of this.flyKeys) if (FLY_KEYS[code]) move.add(FLY_KEYS[code])
     if (move.lengthSq() === 0) return
-    const speed = FLY_SPEED * (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 4 : 1)
-    this.camera.position.addScaledVector(move.normalize().applyQuaternion(this.camera.quaternion), speed * dt)
+    const fast = this.flyKeys.has('ShiftLeft') || this.flyKeys.has('ShiftRight')
+    const speed = FLY_SPEED * (fast ? FLY_FAST : 1) * dt
+    this.camera.position.add(move.normalize().applyQuaternion(this.camera.quaternion).multiplyScalar(speed))
   }
 
-  private resize(): void {
+  private onResize(): void {
     const width = Math.max(1, this.container.clientWidth)
     const height = Math.max(1, this.container.clientHeight)
-    this.renderer.setSize(width, height)
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
+    this.renderer.setSize(width, height)
   }
 
-  private tick(): void {
+  private readonly animate = (): void => {
+    this.frameId = requestAnimationFrame(this.animate)
     const dt = Math.min(this.clock.getDelta(), 0.1)
-    if (this.flying) this.fly(dt)
-    else this.orbit.update()
-    if (++this.frame % 2 === 0) for (const box of this.boxes.values()) box.update()
+    if (this.walking) this.walk(dt)
+    else if (this.flying) this.fly(dt)
+    else if (this.focus) this.glide(dt)
+    else this.controls.update()
+    if (this.ghost.root.visible) {
+      this.ghost.tickFeedback(dt, this.ghostRest)
+      this.ghost.applyShake()
+      this.ghost.updateColors(dt)
+    }
+    if (this.gizmoDragging) this.updateSelectionBox()
     this.renderer.render(this.scene, this.camera)
   }
-}
 
-function disposeObject(object: THREE.Object3D, parent?: THREE.Object3D): void {
-  parent?.remove(object)
-  object.traverse((child) => {
-    const mesh = child as THREE.Mesh
-    mesh.geometry?.dispose()
-    const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
-    for (const material of materials) {
-      if (material === GHOST_OK || material === GHOST_BAD) continue
-      for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose()
-      material.dispose()
-    }
-  })
+  dispose(): void {
+    cancelAnimationFrame(this.frameId)
+    this.resizeObserver.disconnect()
+    this.mapToken++
+    const el = this.renderer.domElement
+    el.removeEventListener('pointerdown', this.onPlacePointerDown, { capture: true })
+    el.removeEventListener('pointerdown', this.onMarqueePointerDown, { capture: true })
+    el.removeEventListener('pointerdown', this.onPointerDown)
+    el.removeEventListener('pointermove', this.onPointerMove)
+    el.removeEventListener('pointerup', this.onPointerUp)
+    el.removeEventListener('dblclick', this.onDoubleClick)
+    el.removeEventListener('lostpointercapture', this.onLostPointerCapture)
+    el.removeEventListener('contextmenu', this.onContextMenu)
+    window.removeEventListener('keydown', this.onKeyDown)
+    window.removeEventListener('keyup', this.onKeyUp)
+    window.removeEventListener('blur', this.onBlur)
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange)
+    document.removeEventListener('pointerlockerror', this.onPointerLockError)
+    document.removeEventListener('mousemove', this.onWalkLook)
+    if (this.pointerLocked()) document.exitPointerLock()
+    this.marquee?.box.remove()
+    this.gizmo.removeEventListener('dragging-changed', this.onGizmoDragging)
+    this.gizmo.removeEventListener('objectChange', this.onGizmoChange)
+    this.gizmo.dispose()
+    this.controls.dispose()
+    for (const { object } of this.placed.values()) if (object) releaseObject(object)
+    this.ghost.clear()
+    if (this.backdrop) disposeTree(this.backdrop)
+    this.grid?.dispose()
+    for (const model of this.models.values()) void model.then(disposeTree, () => {})
+    this.envMap.dispose()
+    this.renderer.dispose()
+    this.renderer.forceContextLoss()
+    el.remove()
+  }
 }

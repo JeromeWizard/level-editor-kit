@@ -9,6 +9,7 @@ import {
   localStorageAdapter,
   parseLevel,
   removeObjects,
+  setMaterialColor,
   setProperty,
   setTransforms,
   ungroupObjects,
@@ -178,5 +179,33 @@ describe('review regressions', () => {
     level = groupObjects(level, ['crate_1', 'crate_2']).level
     const copy = duplicateObjects(level, ['crate_1'])
     expect(copy.level.objects[2]!.group).toBeUndefined()
+  })
+})
+
+describe('lights and material colours', () => {
+  it('adds a built-in light with its default properties', () => {
+    const { level, id } = addObject(emptyLevel(), catalog, 'light_spot', [0, 3, 0])
+    expect(level.objects[0]).toMatchObject({ id, type: 'light_spot', properties: { color: '#ffd9a0', intensity: 20, range: 6, angle: 30, pitch: 90 } })
+    expect(validateLevel(level, catalog)).toEqual([])
+  })
+
+  it('refuses a catalog type that takes a light id', () => {
+    expect(() => validateCatalog({ types: [{ id: 'light_point', label: 'x', category: 'x', model: '/x.gltf' }] })).toThrow(/reserved/)
+  })
+
+  it('sets, validates and clears a material colour', () => {
+    const { level, id } = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0])
+    const painted = setMaterialColor(level, id, 'Wood', '#aa5500')
+    expect(painted.objects[0]!.materials).toEqual({ Wood: '#aa5500' })
+    expect(validateLevel(painted, catalog)).toEqual([])
+    expect(setMaterialColor(painted, id, 'Wood', null).objects[0]!.materials).toBeUndefined()
+    expect(() => setMaterialColor(level, id, 'Wood', 'red')).toThrow(/#rrggbb/)
+    const broken = { ...painted, objects: [{ ...painted.objects[0]!, materials: { Wood: 'red' } }] }
+    expect(validateLevel(broken, catalog)).toEqual(['objects[0]: material "Wood" must be a #rrggbb color'])
+  })
+
+  it('checks the level name', () => {
+    expect(validateLevel({ ...emptyLevel(), name: 3 }, catalog)).toEqual(['Level name must be text'])
+    expect(validateLevel({ ...emptyLevel(), name: 'Docks' }, catalog)).toEqual([])
   })
 })
