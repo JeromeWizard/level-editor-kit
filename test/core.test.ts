@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest'
+import {
+  History,
+  addObject,
+  duplicateObjects,
+  emptyLevel,
+  expandGroups,
+  groupObjects,
+  localStorageAdapter,
+  parseLevel,
+  removeObjects,
+  setProperty,
+  setTransforms,
+  ungroupObjects,
+  validateCatalog,
+  validateLevel,
+  type Catalog,
+} from '../src/core'
+
+const catalog: Catalog = {
+  types: [
+    { id: 'crate', label: 'Crate', category: 'Props', model: '/crate.gltf', properties: [{ key: 'loot', type: 'number', default: 0, min: 0, max: 10 }] },
+    { id: 'lamp', label: 'Lamp', category: 'Lights', model: '/lamp.gltf', properties: [
+      { key: 'color', type: 'color', default: '#ffcc00' },
+      { key: 'mode', type: 'select', default: 'on', options: ['on', 'off'] },
+    ] },
+  ],
+}
+
+describe('catalog', () => {
+  it('accepts a valid catalog', () => expect(() => validateCatalog(catalog)).not.toThrow())
+  it('rejects duplicate type ids', () => {
+    expect(() => validateCatalog({ types: [catalog.types[0]!, catalog.types[0]!] })).toThrow(/Duplicate/)
+  })
+  it('rejects a default outside its range', () => {
+    expect(() => validateCatalog({ types: [{ id: 'a', label: 'A', category: 'c', model: 'm', properties: [{ key: 'n', type: 'number', default: 5, max: 3 }] }] })).toThrow(/above 3/)
+  })
+})
+
+describe('level edits', () => {
+  it('adds objects with fresh ids and default properties', () => {
+    const a = addObject(emptyLevel(), catalog, 'crate', [1, 0, 2])
+    const b = addObject(a.level, catalog, 'crate', [0, 0, 0])
+    expect([a.id, b.id]).toEqual(['crate_1', 'crate_2'])
+    expect(b.level.objects[0]).toMatchObject({ position: [1, 0, 2], rotation: [0, 0, 0], scale: [1, 1, 1], properties: { loot: 0 } })
+  })
+
+  it('reuses a freed id after removal', () => {
+    let level = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0]).level
+    level = addObject(level, catalog, 'crate', [0, 0, 0]).level
+    level = removeObjects(level, ['crate_1'])
+    expect(addObject(level, catalog, 'crate', [0, 0, 0]).id).toBe('crate_1')
+  })
+
+  it('throws on an unknown type', () => expect(() => addObject(emptyLevel(), catalog, 'tree', [0, 0, 0])).toThrow(/Unknown/))
+
+  it('sets transforms only on the listed objects', () => {
+    let level = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0]).level
+    level = addObject(level, catalog, 'lamp', [0, 0, 0]).level
+    level = setTransforms(level, { lamp_1: { position: [3, 1, 2], rotation: [0, 1, 0], scale: [2, 2, 2] } })
+    expect(level.objects[0]!.position).toEqual([0, 0, 0])
+    expect(level.objects[1]).toMatchObject({ position: [3, 1, 2], rotation: [0, 1, 0], scale: [2, 2, 2] })
+  })
+
+  it('validates property values', () => {
+    const level = addObject(emptyLevel(), catalog, 'lamp', [0, 0, 0]).level
+    expect(setProperty(level, catalog, 'lamp_1', 'mode', 'off').objects[0]!.properties.mode).toBe('off')
+    expect(() => setProperty(level, catalog, 'lamp_1', 'mode', 'blink')).toThrow(/one of/)
+    expect(() => setProperty(level, catalog, 'lamp_1', 'color', 'red')).toThrow(/#rrggbb/)
+    expect(() => setProperty(level, catalog, 'lamp_1', 'size', 1)).toThrow(/no property/)
+  })
+
+  it('duplicates with an offset and a new group for grouped copies', () => {
+    let level = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0]).level
+    level = addObject(level, catalog, 'crate', [1, 0, 0]).level
+    level = groupObjects(level, ['crate_1', 'crate_2']).level
+    const copy = duplicateObjects(level, ['crate_1', 'crate_2'])
+    expect(copy.ids).toEqual(['crate_3', 'crate_4'])
+    expect(copy.level.objects[2]).toMatchObject({ position: [0.5, 0, 0.5], group: 'group_2' })
+    expect(copy.level.objects[3]!.group).toBe('group_2')
+  })
+
+  it('groups, expands and ungroups', () => {
+    let level = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0]).level
+    level = addObject(level, catalog, 'crate', [0, 0, 0]).level
+    level = addObject(level, catalog, 'lamp', [0, 0, 0]).level
+    expect(() => groupObjects(level, ['crate_1'])).toThrow(/two/)
+    level = groupObjects(level, ['crate_1', 'crate_2']).level
+    expect(expandGroups(level, ['crate_2'])).toEqual(['crate_1', 'crate_2'])
+    expect(expandGroups(level, ['lamp_1'])).toEqual(['lamp_1'])
+    level = ungroupObjects(level, ['crate_1'])
+    expect(level.objects.every((o) => o.group === undefined)).toBe(true)
+  })
+})
+
+describe('level validation', () => {
+  const good = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0]).level
+
+  it('parses a valid level', () => expect(parseLevel(JSON.parse(JSON.stringify(good)), catalog)).toEqual(good))
+
+  it('lists every problem', () => {
+    const errors = validateLevel({ version: 1, objects: [
+      { id: 'a', type: 'crate', position: [0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], properties: { loot: 11, x: 1 } },
+      { id: 'a', type: 'tree', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], properties: {} },
+    ] }, catalog)
+    expect(errors).toEqual([
+      'objects[0]: position must be three numbers',
+      'objects[0]: "loot" is above 10',
+      'objects[0]: unknown property "x"',
+      'objects[1]: duplicate id "a"',
+      'objects[1]: unknown type "tree"',
+    ])
+  })
+
+  it('rejects another version', () => expect(validateLevel({ version: 2, objects: [] }, catalog)).toEqual(['Unsupported level version 2']))
+})
+
+describe('history', () => {
+  it('undoes and redoes, and a new record clears redo', () => {
+    const history = new History<number>()
+    history.record(1)
+    history.record(2)
+    expect(history.undo(3)).toBe(2)
+    expect(history.redo(2)).toBe(3)
+    expect(history.undo(3)).toBe(2)
+    history.record(2)
+    expect(history.canRedo).toBe(false)
+    expect(history.undo(5)).toBe(2)
+    expect(history.undo(2)).toBe(1)
+    expect(history.undo(1)).toBeNull()
+  })
+
+  it('drops the oldest entry past its limit', () => {
+    const history = new History<number>(2)
+    history.record(1)
+    history.record(2)
+    history.record(3)
+    expect(history.undo(4)).toBe(3)
+    expect(history.undo(3)).toBe(2)
+    expect(history.undo(2)).toBeNull()
+  })
+})
+
+describe('localStorageAdapter', () => {
+  it('round-trips a level and returns null when empty', async () => {
+    const map = new Map<string, string>()
+    const adapter = localStorageAdapter('lvl', { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => void map.set(k, v) })
+    expect(await adapter.load()).toBeNull()
+    const level = addObject(emptyLevel(), catalog, 'crate', [1, 2, 3]).level
+    await adapter.save(level)
+    expect(await adapter.load()).toEqual(level)
+  })
+})
