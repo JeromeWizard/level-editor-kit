@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit'
+import { live } from 'lit/directives/live.js'
 import {
 
   addObject,
@@ -13,12 +14,12 @@ import {
   setTransforms,
   ungroupObjects,
   validateCatalog,
-} from '../core/level'
-import type { Catalog, Level, LevelObject, PropertyDef, PropertyValue, Transform, Vec3 } from '../core/types'
-import type { StorageAdapter } from '../core/storage'
-import { History } from '../core/history'
-import { EditorScene, type GizmoMode, type SelectHow } from '../three/scene'
-import type { EditorMap } from '../three/map'
+} from '../core/level.js'
+import type { Catalog, Level, LevelObject, PropertyDef, PropertyValue, Transform, Vec3 } from '../core/types.js'
+import type { StorageAdapter } from '../core/storage.js'
+import { History } from '../core/history.js'
+import { EditorScene, type GizmoMode, type SelectHow } from '../three/scene.js'
+import type { EditorMap } from '../three/map.js'
 
 const MODES: Array<{ mode: GizmoMode; label: string; key: string }> = [
   { mode: 'select', label: 'Select', key: 'Q' },
@@ -65,8 +66,10 @@ export class LevelEditor extends LitElement {
   private folder = ALL
   private search = ''
   private status: { kind: 'ok' | 'error'; text: string } | null = null
-  private saved = JSON.stringify(this.level)
+  private saved: Level = this.level
   private scene: EditorScene | null = null
+  private active: Catalog | null = null
+  private loadBlocked = false
   private readonly history = new History<Level>()
 
   getLevel(): Level {
@@ -74,18 +77,21 @@ export class LevelEditor extends LitElement {
   }
 
   loadLevel(value: unknown): void {
-    if (!this.catalog) throw new Error('Set the catalog before loading a level')
-    const level = parseLevel(value, this.catalog)
+    const catalog = this.active ?? this.catalog
+    if (!catalog) throw new Error('Set the catalog before loading a level')
+    const level = parseLevel(value, catalog)
     this.history.clear()
     this.selected = []
     this.hiddenIds = []
-    this.saved = JSON.stringify(level)
+    this.saved = level
+    this.loadBlocked = false
     this.apply(level)
   }
 
   override connectedCallback(): void {
     super.connectedCallback()
     window.addEventListener('keydown', this.onKey)
+    if (this.hasUpdated && !this.active) this.requestUpdate()
   }
 
   override disconnectedCallback(): void {
@@ -93,20 +99,32 @@ export class LevelEditor extends LitElement {
     window.removeEventListener('keydown', this.onKey)
     this.scene?.dispose()
     this.scene = null
+    this.active = null
   }
 
   protected override updated(changed: PropertyValues): void {
-    if (!this.scene && this.catalog && this.map) void this.start()
-    else if (this.scene && this.map && changed.has('map')) void this.scene.setMap(this.map).catch((e: unknown) => this.fail(e))
+    if (!this.active && this.catalog && this.map) return void this.start(this.catalog, this.map)
+    if (!this.active) return
+    if (changed.has('catalog') && this.catalog !== this.active) this.fail(new Error('The catalog cannot change after the editor started: create a new <level-editor>'))
+    if (changed.has('map') && this.map) void this.scene?.setMap(this.map).catch((e: unknown) => this.fail(e))
+    if (changed.has('storage') && changed.get('storage') == null && this.storage && this.storage.autoLoad !== false) void this.loadFromStorage(this.storage)
   }
 
-  private async start(): Promise<void> {
-    const catalog = this.catalog!
+  private async start(catalog: Catalog, map: EditorMap): Promise<void> {
+    this.active = catalog
     const viewport = this.renderRoot.querySelector<HTMLElement>('.viewport')!
     try {
       validateCatalog(catalog)
     } catch (e) {
       return this.fail(e)
+    }
+    const reused = this.level.objects.length > 0
+    if (reused) {
+      try {
+        parseLevel(this.level, catalog)
+      } catch (e) {
+        return this.fail(e)
+      }
     }
     this.scene = new EditorScene(viewport, catalog, {
       place: (typeId, position) => this.place(typeId, position),
@@ -118,12 +136,21 @@ export class LevelEditor extends LitElement {
     this.scene.setSnaps(this.snaps.translation, this.snaps.rotation, this.snaps.scale)
     this.scene.setGizmoMode(this.mode)
     try {
-      await this.scene.setMap(this.map!)
-      const stored = this.storage ? await this.storage.load() : null
-      if (stored !== null) this.loadLevel(stored)
-      else this.scene.sync(this.level)
+      await this.scene.setMap(map)
     } catch (e) {
       this.fail(e)
+    }
+    this.apply(this.level)
+    if (!reused && this.storage && this.storage.autoLoad !== false) await this.loadFromStorage(this.storage)
+  }
+
+  private async loadFromStorage(storage: StorageAdapter): Promise<void> {
+    try {
+      const stored = await storage.load()
+      if (stored !== null) this.loadLevel(stored)
+    } catch (e) {
+      this.loadBlocked = true
+      this.fail(new Error(`The stored level could not be loaded, so Save is disabled until a level loads.\n${e instanceof Error ? e.message : String(e)}`))
     }
   }
 
@@ -169,12 +196,12 @@ export class LevelEditor extends LitElement {
     if (how === 'replace') return this.setSelection(expanded)
     if (how === 'add') return this.setSelection([...new Set([...this.selected, ...expanded])])
     const allIn = expanded.length > 0 && expanded.every((id) => this.selected.includes(id))
-    this.setSelection(allIn ? this.selected.filter((id) => !expanded.includes(id)) : [...this.selected, ...expanded])
+    this.setSelection(allIn ? this.selected.filter((id) => !expanded.includes(id)) : [...new Set([...this.selected, ...expanded])])
   }
 
   private place(typeId: string, position: Vec3): void {
     this.tryCommit(() => {
-      const result = addObject(this.level, this.catalog!, typeId, position)
+      const result = addObject(this.level, this.active!, typeId, position)
       this.selected = [result.id]
       return result.level
     })
@@ -240,10 +267,12 @@ export class LevelEditor extends LitElement {
   }
 
   private async save(): Promise<void> {
+    if (this.loadBlocked) return this.fail(new Error('Save is disabled: the stored level could not be loaded. Load a valid level first.'))
+    const current = this.level
     const level = this.getLevel()
     try {
       if (this.storage) await this.storage.save(level)
-      this.saved = JSON.stringify(level)
+      this.saved = current
       this.status = { kind: 'ok', text: 'Saved' }
       this.dispatchEvent(new CustomEvent('level-save', { detail: { level }, bubbles: true, composed: true }))
     } catch (e) {
@@ -253,21 +282,16 @@ export class LevelEditor extends LitElement {
 
   private async load(): Promise<void> {
     if (!this.storage) return
-    try {
-      const stored = await this.storage.load()
-      if (stored === null) return
-      this.loadLevel(stored)
-      this.status = { kind: 'ok', text: 'Loaded' }
-    } catch (e) {
-      this.fail(e)
-    }
+    await this.loadFromStorage(this.storage)
+    if (!this.loadBlocked) this.status = { kind: 'ok', text: 'Loaded' }
   }
 
   private readonly onKey = (event: KeyboardEvent): void => {
-    if (!this.scene || this.scene.isFlying) return
+    if (!this.scene || this.scene.isBusy) return
     if (!this.matches(':hover') && !this.matches(':focus-within')) return
     const target = event.composedPath()[0]
     if (target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement) return
+    if (target instanceof HTMLElement && target.isContentEditable) return
     const mod = event.metaKey || event.ctrlKey
     const key = event.code
     const act = (fn: () => void) => {
@@ -294,17 +318,18 @@ export class LevelEditor extends LitElement {
   private setVector(object: LevelObject, field: keyof Transform, axis: number, raw: string): void {
     const value = Number(raw)
     if (!raw.trim() || !Number.isFinite(value)) return this.fail(new Error(`${field} needs a number`))
+    if (field === 'scale' && value === 0) return this.fail(new Error('scale cannot be 0'))
     const next: Transform = { position: [...object.position], rotation: [...object.rotation], scale: [...object.scale] }
     next[field][axis] = field === 'rotation' ? (value * Math.PI) / 180 : value
     this.commit(setTransforms(this.level, { [object.id]: next }))
   }
 
   private setProp(object: LevelObject, key: string, value: PropertyValue): void {
-    this.tryCommit(() => setProperty(this.level, this.catalog!, object.id, key, value))
+    this.tryCommit(() => setProperty(this.level, this.active!, object.id, key, value))
   }
 
   override render() {
-    const dirty = JSON.stringify(this.level) !== this.saved
+    const dirty = this.level !== this.saved
     return html`
       <header class="toolbar">
         <button @click=${() => void this.save()} title="Save (Ctrl+S)">Save${dirty ? html` <span class="dot">●</span>` : nothing}</button>
@@ -355,7 +380,7 @@ export class LevelEditor extends LitElement {
   }
 
   private typeLabel(typeId: string): string {
-    return this.catalog ? findType(this.catalog, typeId).label : typeId
+    return this.active ? findType(this.active, typeId).label : typeId
   }
 
   private renderDetails() {
@@ -365,15 +390,15 @@ export class LevelEditor extends LitElement {
         <div class="row"><button @click=${() => this.duplicate()}>Duplicate</button><button @click=${() => this.removeSelected()}>Delete</button></div>`
     }
     const object = this.level.objects.find((o) => o.id === this.selected[0])
-    if (!object || !this.catalog) return nothing
-    const type = findType(this.catalog, object.type)
+    if (!object || !this.active) return nothing
+    const type = findType(this.active, object.type)
     return html`
       <h2>Details <small>${object.id}</small></h2>
       <p class="hint">${type.label} · ${type.category}${object.group ? ` · ${object.group}` : ''}</p>
       ${(['position', 'rotation', 'scale'] as const).map((field) => html`
         <div class="vec"><span>${field}</span>
           ${[0, 1, 2].map((axis) => html`<input type="number" step="any" aria-label="${field} ${'xyz'[axis]}"
-            .value=${String(field === 'rotation' ? degrees(object[field][axis]!) : object[field][axis])}
+            .value=${live(String(field === 'rotation' ? degrees(object[field][axis]!) : object[field][axis]))}
             @change=${(e: Event) => this.setVector(object, field, axis, (e.target as HTMLInputElement).value)} />`)}
         </div>`)}
       ${(type.properties ?? []).map((def) => this.renderProperty(object, def))}
@@ -386,26 +411,26 @@ export class LevelEditor extends LitElement {
     const input = (e: Event) => e.target as HTMLInputElement
     switch (def.type) {
       case 'number':
-        return html`<label class="prop">${label}<input type="number" step=${def.step ?? 'any'} min=${def.min ?? nothing} max=${def.max ?? nothing} .value=${String(value)}
+        return html`<label class="prop">${label}<input type="number" step=${def.step ?? 'any'} min=${def.min ?? nothing} max=${def.max ?? nothing} .value=${live(String(value))}
           @change=${(e: Event) => {
             const raw = input(e).value
             if (!raw.trim()) return this.fail(new Error(`"${def.key}" needs a number`))
             this.setProp(object, def.key, Number(raw))
           }} /></label>`
       case 'text':
-        return html`<label class="prop">${label}<input type="text" .value=${String(value)} @change=${(e: Event) => this.setProp(object, def.key, input(e).value)} /></label>`
+        return html`<label class="prop">${label}<input type="text" .value=${live(String(value))} @change=${(e: Event) => this.setProp(object, def.key, input(e).value)} /></label>`
       case 'boolean':
-        return html`<label class="prop">${label}<input type="checkbox" .checked=${value === true} @change=${(e: Event) => this.setProp(object, def.key, input(e).checked)} /></label>`
+        return html`<label class="prop">${label}<input type="checkbox" .checked=${live(value === true)} @change=${(e: Event) => this.setProp(object, def.key, input(e).checked)} /></label>`
       case 'color':
-        return html`<label class="prop">${label}<input type="color" .value=${String(value)} @change=${(e: Event) => this.setProp(object, def.key, input(e).value)} /></label>`
+        return html`<label class="prop">${label}<input type="color" .value=${live(String(value))} @change=${(e: Event) => this.setProp(object, def.key, input(e).value)} /></label>`
       case 'select':
-        return html`<label class="prop">${label}<select @change=${(e: Event) => this.setProp(object, def.key, (e.target as HTMLSelectElement).value)}>
-          ${def.options.map((o) => html`<option ?selected=${o === value}>${o}</option>`)}</select></label>`
+        return html`<label class="prop">${label}<select .value=${live(String(value))} @change=${(e: Event) => this.setProp(object, def.key, (e.target as HTMLSelectElement).value)}>
+          ${def.options.map((o) => html`<option value=${o}>${o}</option>`)}</select></label>`
     }
   }
 
   private renderBrowser() {
-    const types = this.catalog?.types ?? []
+    const types = this.active?.types ?? []
     const folders = [ALL, ...new Set(types.map((t) => t.category))]
     const query = this.search.trim().toLowerCase()
     const shown = types.filter((t) => (this.folder === ALL || t.category === this.folder) && (!query || t.label.toLowerCase().includes(query)))

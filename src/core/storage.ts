@@ -1,6 +1,7 @@
-import type { Level } from './types'
+import type { Level } from './types.js'
 
 export interface StorageAdapter {
+  autoLoad?: boolean
   load(): Promise<unknown | null>
   save(level: Level): Promise<void>
 }
@@ -19,6 +20,7 @@ export function localStorageAdapter(key: string, storage: Pick<Storage, 'getItem
 
 export function fileAdapter(filename = 'level.json'): StorageAdapter {
   return {
+    autoLoad: false,
     load() {
       return new Promise((resolve, reject) => {
         const input = document.createElement('input')
@@ -27,7 +29,7 @@ export function fileAdapter(filename = 'level.json'): StorageAdapter {
         input.addEventListener('change', () => {
           const file = input.files?.[0]
           if (!file) return resolve(null)
-          file.text().then((text) => resolve(JSON.parse(text) as unknown), reject)
+          file.text().then((text) => JSON.parse(text) as unknown).then(resolve, reject)
         })
         input.addEventListener('cancel', () => resolve(null))
         input.click()

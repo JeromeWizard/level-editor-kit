@@ -18,7 +18,7 @@ three.js, so it can run on a server or behind another engine.
 npm install game-level-editor three
 ```
 
-`three` is a peer dependency (0.160 or later).
+`three` is a peer dependency (0.169 or later).
 
 ## Quick start
 
@@ -85,7 +85,8 @@ editor.map = {
 ```
 
 - Objects are placed on the surface under the cursor: the map or an object already placed.
-- `bounds` limits where objects may go (the ghost turns red outside). By default it is the map's bounding box.
+- `bounds` limits where objects are placed (the ghost turns red outside) and dragged with the gizmo. Values typed in
+  the Details panel, duplicates and loaded levels are not clamped. By default it is the map's bounding box.
 - A heightmap is sampled at 257 × 257 points at most and centred on the origin.
 
 ## Save and load
@@ -105,7 +106,10 @@ The editor works on a JSON level document:
 
 Rotation is in radians (XYZ Euler); the Details panel shows degrees. `group` is present only on grouped objects.
 
-Give the editor a storage adapter. It loads from it when it starts, and the Save and Load buttons use it.
+Give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
+`fileAdapter` does), and the Save and Load buttons use it. If the stored level cannot be loaded (invalid JSON, a type
+missing from the catalog, a network error), the editor shows the error and refuses to Save until a valid level is
+loaded, so a broken load never overwrites your data.
 
 ```ts
 import { localStorageAdapter, fileAdapter, type StorageAdapter } from 'game-level-editor'
@@ -139,7 +143,7 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 
 | Member | |
 |---|---|
-| `catalog`, `map`, `storage` | Properties, see above |
+| `catalog`, `map`, `storage` | Properties, see above. The catalog is read once, when the editor starts: to change it, create a new element |
 | `getLevel()` | Copy of the current level |
 | `loadLevel(json)` | Validate and show a level, clears undo history |
 | `level-change` event | `detail.level` after every edit |
@@ -165,7 +169,7 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 | Ctrl/Cmd + G, Shift + Ctrl/Cmd + G | Group, ungroup |
 | Ctrl/Cmd + S | Save |
 
-Shortcuts work while the pointer is over the editor or focus is inside it.
+Shortcuts work while the pointer is over the editor or focus is inside it, and not while a gizmo drag is in progress.
 
 ## Develop
 

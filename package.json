@@ -22,7 +22,7 @@
     "lit": "^3.3.3"
   },
   "peerDependencies": {
-    "three": ">=0.160.0"
+    "three": ">=0.169.0"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",

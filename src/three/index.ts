@@ -1,2 +1,2 @@
-export * from './map'
-export * from './scene'
+export * from './map.js'
+export * from './scene.js'

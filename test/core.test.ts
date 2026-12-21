@@ -151,3 +151,32 @@ describe('localStorageAdapter', () => {
     expect(await adapter.load()).toEqual(level)
   })
 })
+
+describe('review regressions', () => {
+  it('lists bad entries instead of throwing', () => {
+    expect(validateLevel({ version: 1, objects: [null, 3] }, catalog)).toEqual(['objects[0]: must be an object', 'objects[1]: must be an object'])
+  })
+
+  it('rejects properties given as an array and a zero scale', () => {
+    const errors = validateLevel({ version: 1, objects: [{ id: 'a', type: 'crate', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 0, 1], properties: [] }] }, catalog)
+    expect(errors).toEqual(['objects[0]: scale cannot be 0', 'objects[0]: properties must be an object'])
+  })
+
+  it('rejects an unknown property type and a missing label', () => {
+    expect(() => validateCatalog({ types: [{ id: 'a', label: 'A', category: 'c', model: 'm', properties: [{ key: 'v', type: 'vector', default: {} } as never] }] })).toThrow(/unknown property type "vector"/)
+    expect(() => validateCatalog({ types: [{ id: 'a', category: 'c', model: 'm' } as never] })).toThrow(/label and category/)
+  })
+
+  it('returns a copy from parseLevel', () => {
+    const raw = { version: 1, objects: [] }
+    expect(parseLevel(raw, catalog)).not.toBe(raw)
+  })
+
+  it('leaves a lone duplicated group member ungrouped', () => {
+    let level = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0]).level
+    level = addObject(level, catalog, 'crate', [0, 0, 0]).level
+    level = groupObjects(level, ['crate_1', 'crate_2']).level
+    const copy = duplicateObjects(level, ['crate_1'])
+    expect(copy.level.objects[2]!.group).toBeUndefined()
+  })
+})

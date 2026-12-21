@@ -1,4 +1,4 @@
-import type { Catalog, Level, LevelObject, ObjectType, PropertyDef, PropertyValue, Transform, Vec3 } from './types'
+import type { Catalog, Level, LevelObject, ObjectType, PropertyDef, PropertyValue, Transform, Vec3 } from './types.js'
 
 export const LEVEL_VERSION = 1
 
@@ -19,6 +19,7 @@ export function validateCatalog(catalog: Catalog): void {
     if (seen.has(type.id)) throw new Error(`Duplicate object type "${type.id}"`)
     seen.add(type.id)
     if (!type.model) throw new Error(`Object type "${type.id}" has no model`)
+    if (typeof type.label !== 'string' || typeof type.category !== 'string') throw new Error(`Object type "${type.id}" needs a text label and category`)
     const keys = new Set<string>()
     for (const prop of type.properties ?? []) {
       if (keys.has(prop.key)) throw new Error(`Object type "${type.id}" declares "${prop.key}" twice`)
@@ -44,7 +45,13 @@ export function propertyError(def: PropertyDef, value: unknown): string | null {
       return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? null : `"${def.key}" must be a #rrggbb color`
     case 'select':
       return typeof value === 'string' && def.options.includes(value) ? null : `"${def.key}" must be one of ${def.options.join(', ')}`
+    default:
+      return `"${(def as { key: string }).key}" has an unknown property type "${(def as { type: unknown }).type}"`
   }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function isVec3(value: unknown): value is Vec3 {
@@ -58,9 +65,10 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
   if (!Array.isArray(level.objects)) return ['Level has no objects array']
   const errors: string[] = []
   const ids = new Set<string>()
-  level.objects.forEach((raw, index) => {
-    const obj = raw as Partial<LevelObject>
+  level.objects.forEach((raw: unknown, index) => {
     const where = `objects[${index}]`
+    if (!isPlainObject(raw)) return errors.push(`${where}: must be an object`)
+    const obj = raw as Partial<LevelObject>
     if (typeof obj.id !== 'string' || !obj.id) return errors.push(`${where}: missing id`)
     if (ids.has(obj.id)) errors.push(`${where}: duplicate id "${obj.id}"`)
     ids.add(obj.id)
@@ -69,8 +77,9 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
     for (const key of ['position', 'rotation', 'scale'] as const) {
       if (!isVec3(obj[key])) errors.push(`${where}: ${key} must be three numbers`)
     }
+    if (isVec3(obj.scale) && obj.scale.some((n) => n === 0)) errors.push(`${where}: scale cannot be 0`)
     if (obj.group !== undefined && typeof obj.group !== 'string') errors.push(`${where}: group must be text`)
-    if (typeof obj.properties !== 'object' || obj.properties === null) return errors.push(`${where}: missing properties`)
+    if (!isPlainObject(obj.properties)) return errors.push(`${where}: properties must be an object`)
     const defs = type.properties ?? []
     for (const def of defs) {
       const error = propertyError(def, obj.properties[def.key])
@@ -86,7 +95,7 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
 export function parseLevel(value: unknown, catalog: Catalog): Level {
   const errors = validateLevel(value, catalog)
   if (errors.length) throw new Error(`Invalid level:\n${errors.join('\n')}`)
-  return value as Level
+  return structuredClone(value as Level)
 }
 
 export function nextId(level: Level, prefix: string): string {
@@ -132,15 +141,19 @@ export function duplicateObjects(level: Level, ids: readonly string[], offset: V
   let next = level
   const newIds: string[] = []
   const groupMap = new Map<string, string>()
-  for (const source of level.objects.filter((o) => ids.includes(o.id))) {
+  const sources = level.objects.filter((o) => ids.includes(o.id))
+  const copiedPerGroup = new Map<string, number>()
+  for (const o of sources) if (o.group) copiedPerGroup.set(o.group, (copiedPerGroup.get(o.group) ?? 0) + 1)
+  for (const source of sources) {
     const id = nextId(next, source.type)
-    let group = source.group
+    let group = source.group && copiedPerGroup.get(source.group)! > 1 ? source.group : undefined
     if (group) {
       if (!groupMap.has(group)) groupMap.set(group, nextGroupId(next, [...groupMap.values()]))
       group = groupMap.get(group)
     }
+    const { group: _, ...rest } = structuredClone(source)
     const copy: LevelObject = {
-      ...structuredClone(source),
+      ...rest,
       id,
       position: [source.position[0] + offset[0], source.position[1] + offset[1], source.position[2] + offset[2]],
     }

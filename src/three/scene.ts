@@ -2,9 +2,10 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
-import type { Catalog, Level, Transform, Vec3 } from '../core/types'
-import { findType } from '../core/level'
-import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map'
+import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js'
+import type { Catalog, Level, Transform, Vec3 } from '../core/types.js'
+import { findType } from '../core/level.js'
+import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale'
 export type SelectHow = 'replace' | 'toggle' | 'add' | 'member'
@@ -23,6 +24,7 @@ interface Placed {
 }
 
 const CLICK_SLOP = 4
+const MIN_SCALE = 0.001
 const FLY_SPEED = 8
 const LOOK_SPEED = 0.004
 const GHOST_OK = new THREE.MeshBasicMaterial({ color: '#3ddc84', transparent: true, opacity: 0.5, depthWrite: false })
@@ -84,6 +86,7 @@ export class EditorScene {
     this.gizmo.addEventListener('objectChange', () => this.onGizmoChange())
 
     const dom = this.renderer.domElement
+    dom.addEventListener('pointerdown', this.onMarqueeDown, { capture: true })
     dom.addEventListener('pointerdown', this.onPointerDown)
     dom.addEventListener('pointermove', this.onPointerMove)
     dom.addEventListener('pointerup', this.onPointerUp)
@@ -91,20 +94,22 @@ export class EditorScene {
     dom.addEventListener('contextmenu', (e) => e.preventDefault())
     window.addEventListener('keydown', this.onKeyDown)
     window.addEventListener('keyup', this.onKeyUp)
+    window.addEventListener('blur', this.stopFlying)
+    dom.addEventListener('lostpointercapture', this.stopFlying)
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(container)
     this.resize()
     this.renderer.setAnimationLoop(() => this.tick())
   }
 
-  get isFlying(): boolean {
-    return this.flying
+  get isBusy(): boolean {
+    return this.flying || this.gizmo.dragging
   }
 
   async setMap(map: EditorMap): Promise<void> {
     const object = await loadMapObject(map.source)
-    if (this.mapObject) this.scene.remove(this.mapObject)
-    if (this.grid) this.scene.remove(this.grid)
+    if (this.mapObject) disposeObject(this.mapObject, this.scene)
+    if (this.grid) disposeObject(this.grid, this.scene)
     this.mapObject = object
     this.scene.add(object)
     this.bounds = map.bounds ?? boundsOf(object)
@@ -115,9 +120,10 @@ export class EditorScene {
     this.grid = new THREE.GridHelper(size, Math.max(1, Math.round(size / cell)), '#666', '#3a3a3a')
     this.grid.position.set((this.bounds.min[0] + this.bounds.max[0]) / 2, 0.01, (this.bounds.min[1] + this.bounds.max[1]) / 2)
     this.scene.add(this.grid)
-    const radius = size / 2
-    this.orbit.target.copy(this.grid.position)
-    this.camera.position.set(this.grid.position.x + radius, radius * 0.9, this.grid.position.z + radius)
+    const sphere = new THREE.Box3().setFromObject(object).getBoundingSphere(new THREE.Sphere())
+    const radius = Math.max(sphere.radius, size / 2, 1)
+    this.orbit.target.copy(sphere.center)
+    this.camera.position.copy(sphere.center).add(new THREE.Vector3(radius, radius * 0.9, radius))
     this.camera.lookAt(this.orbit.target)
   }
 
@@ -156,7 +162,7 @@ export class EditorScene {
     this.selected = [...ids]
     for (const [id, box] of this.boxes) {
       if (!this.selected.includes(id)) {
-        this.scene.remove(box)
+        disposeObject(box, this.scene)
         this.boxes.delete(id)
       }
     }
@@ -221,9 +227,13 @@ export class EditorScene {
     this.resizeObserver.disconnect()
     window.removeEventListener('keydown', this.onKeyDown)
     window.removeEventListener('keyup', this.onKeyUp)
+    window.removeEventListener('blur', this.stopFlying)
     this.gizmo.dispose()
     this.orbit.dispose()
+    this.scene.traverse((child) => disposeObject(child))
+    for (const model of this.models.values()) void model.then((m) => disposeObject(m), () => undefined)
     this.renderer.dispose()
+    this.renderer.forceContextLoss()
     this.renderer.domElement.remove()
     this.marquee.remove()
   }
@@ -241,7 +251,7 @@ export class EditorScene {
     const url = findType(this.catalog, typeId).model
     this.model(url).then(
       (model) => {
-        const copy = model.clone(true)
+        const copy = cloneModel(model)
         if (ghost) copy.traverse((child) => {
           if (child instanceof THREE.Mesh) child.material = GHOST_OK
         })
@@ -264,15 +274,12 @@ export class EditorScene {
       this.gizmo.detach()
       return
     }
+    const first = roots[0]!
+    this.pivot.position.copy(first.position)
     if (roots.length === 1) {
-      const root = roots[0]!
-      this.pivot.position.copy(root.position)
-      this.pivot.quaternion.copy(root.quaternion)
-      this.pivot.scale.copy(root.scale)
+      this.pivot.quaternion.copy(first.quaternion)
+      this.pivot.scale.copy(first.scale)
     } else {
-      const center = new THREE.Vector3()
-      for (const root of roots) center.add(root.position)
-      this.pivot.position.copy(center.divideScalar(roots.length))
       this.pivot.quaternion.identity()
       this.pivot.scale.set(1, 1, 1)
     }
@@ -292,18 +299,20 @@ export class EditorScene {
       this.dragStart = { pivot: this.pivot.matrixWorld.clone().invert(), roots }
       return
     }
-    if (!this.dragStart) return
+    const start = this.dragStart
+    this.dragStart = null
+    if (!start) return
     const transforms: Record<string, Transform> = {}
-    for (const id of this.dragStart.roots.keys()) {
-      const root = this.placed.get(id)!.root
+    for (const [id, matrix] of start.roots) {
+      const root = this.placed.get(id)?.root
+      if (!root || root.matrix.equals(matrix)) continue
       transforms[id] = {
         position: root.position.toArray().map(round) as Vec3,
         rotation: [round(root.rotation.x), round(root.rotation.y), round(root.rotation.z)],
         scale: root.scale.toArray().map(round) as Vec3,
       }
     }
-    this.dragStart = null
-    this.callbacks.transform(transforms)
+    if (Object.keys(transforms).length) this.callbacks.transform(transforms)
   }
 
   private onGizmoChange(): void {
@@ -311,10 +320,15 @@ export class EditorScene {
     this.pivot.updateMatrixWorld()
     const delta = this.pivot.matrixWorld.clone().multiply(this.dragStart.pivot)
     for (const [id, start] of this.dragStart.roots) {
-      const root = this.placed.get(id)!.root
+      const root = this.placed.get(id)?.root
+      if (!root) continue
       root.matrix.copy(delta).multiply(start)
       root.matrix.decompose(root.position, root.quaternion, root.scale)
       this.clampToBounds(root.position)
+      for (const axis of ['x', 'y', 'z'] as const) {
+        if (Math.abs(root.scale[axis]) < MIN_SCALE) root.scale[axis] = Math.sign(root.scale[axis]) * MIN_SCALE || MIN_SCALE
+      }
+      root.updateMatrix()
     }
   }
 
@@ -355,13 +369,19 @@ export class EditorScene {
       this.renderer.domElement.setPointerCapture(event.pointerId)
       return
     }
-    if (event.button !== 0 || this.gizmo.dragging) return
-    const marquee = (event.metaKey || event.ctrlKey) && !this.ghost
-    this.down = { x: event.clientX, y: event.clientY, button: event.button, marquee, shift: event.shiftKey }
-    if (marquee) {
-      this.orbit.enabled = false
-      this.renderer.domElement.setPointerCapture(event.pointerId)
-    }
+    if (event.button !== 0 || this.gizmo.dragging || this.isMarquee(event)) return
+    this.down = { x: event.clientX, y: event.clientY, button: event.button, marquee: false, shift: event.shiftKey }
+  }
+
+  private isMarquee(event: PointerEvent): boolean {
+    return event.button === 0 && (event.metaKey || event.ctrlKey) && !this.ghost
+  }
+
+  private readonly onMarqueeDown = (event: PointerEvent): void => {
+    if (!this.isMarquee(event)) return
+    this.down = { x: event.clientX, y: event.clientY, button: event.button, marquee: true, shift: event.shiftKey }
+    this.orbit.enabled = false
+    this.renderer.domElement.setPointerCapture(event.pointerId)
   }
 
   private readonly onPointerMove = (event: PointerEvent): void => {
@@ -398,14 +418,7 @@ export class EditorScene {
   }
 
   private readonly onPointerUp = (event: PointerEvent): void => {
-    if (event.button === 2 && this.flying) {
-      this.flying = false
-      this.keys.clear()
-      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion)
-      this.orbit.target.copy(this.camera.position).addScaledVector(forward, this.camera.position.distanceTo(this.orbit.target))
-      this.orbit.enabled = true
-      return
-    }
+    if (event.button === 2 && this.flying) return this.stopFlying()
     const down = this.down
     this.down = null
     if (!down || event.button !== 0) return
@@ -431,6 +444,15 @@ export class EditorScene {
     this.callbacks.select(id ? [id] : [], how)
   }
 
+  private readonly stopFlying = (): void => {
+    if (!this.flying) return
+    this.flying = false
+    this.keys.clear()
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion)
+    this.orbit.target.copy(this.camera.position).addScaledVector(forward, this.camera.position.distanceTo(this.orbit.target))
+    this.orbit.enabled = true
+  }
+
   private readonly onDoubleClick = (event: MouseEvent): void => {
     const id = this.pick(event)
     if (id) this.focus([id])
@@ -442,7 +464,9 @@ export class EditorScene {
     const ids: string[] = []
     for (const [id, entry] of this.placed) {
       if (!entry.root.visible) continue
-      const p = new THREE.Box3().setFromObject(entry.root).getCenter(new THREE.Vector3()).project(this.camera)
+      const box = new THREE.Box3().setFromObject(entry.root)
+      if (box.isEmpty()) continue
+      const p = box.getCenter(new THREE.Vector3()).project(this.camera)
       if (p.z > 1) continue
       const x = rect.left + ((p.x + 1) / 2) * rect.width
       const y = rect.top + ((1 - p.y) / 2) * rect.height
@@ -486,4 +510,18 @@ export class EditorScene {
     if (++this.frame % 2 === 0) for (const box of this.boxes.values()) box.update()
     this.renderer.render(this.scene, this.camera)
   }
+}
+
+function disposeObject(object: THREE.Object3D, parent?: THREE.Object3D): void {
+  parent?.remove(object)
+  object.traverse((child) => {
+    const mesh = child as THREE.Mesh
+    mesh.geometry?.dispose()
+    const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+    for (const material of materials) {
+      if (material === GHOST_OK || material === GHOST_BAD) continue
+      for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose()
+      material.dispose()
+    }
+  })
 }
