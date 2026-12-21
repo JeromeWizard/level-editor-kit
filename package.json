@@ -48,5 +48,13 @@
   "sideEffects": [
     "./dist/index.js"
   ],
-  "author": "Jerome Neupert"
+  "author": "Jerome Neupert",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JeromeWizard/level-editor-kit.git"
+  },
+  "homepage": "https://github.com/JeromeWizard/level-editor-kit#readme",
+  "bugs": {
+    "url": "https://github.com/JeromeWizard/level-editor-kit/issues"
+  }
 }
