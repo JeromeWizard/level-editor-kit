@@ -99,11 +99,18 @@ export function openContent(directory) {
     }
   }
 
+  function addModel(path, bytes) {
+    const target = locateChild(path)
+    if (!MODEL.test(path)) throw new Error('A model is a .glb or .gltf file')
+    writeFileSync(target, bytes, { flag: 'wx' })
+    return path
+  }
+
   function removeFolder(path) {
     const target = locateChild(path)
     if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`"${path}" is not a folder`)
     rmSync(target, { recursive: true })
   }
 
-  return { root, name, list, create, move, addMap, removeFolder }
+  return { root, name, list, create, move, addMap, addModel, removeFolder }
 }

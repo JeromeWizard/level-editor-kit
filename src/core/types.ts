@@ -35,7 +35,7 @@ export interface LevelObject {
 }
 
 export type LevelTerrain =
-  | { kind: 'gltf'; path: string }
+  | { kind: 'gltf'; path: string; bounds?: { min: [number, number]; max: [number, number] } }
   | { kind: 'heightmap'; path: string; size: [number, number]; height: number }
 
 export interface LevelEnvironment {

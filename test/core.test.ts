@@ -272,8 +272,8 @@ describe('content folders', () => {
 
   it('accepts a level without terrain, with none or with a valid one, and refuses the rest', () => {
     const heightmap = { kind: 'heightmap', path: 'ed/Maps/h.png', size: [100, 50], height: 20 }
-    for (const terrain of [undefined, null, { kind: 'gltf', path: 'a.glb' }, heightmap]) expect(validateLevel({ ...emptyLevel(), terrain }, catalog)).toEqual([])
-    for (const terrain of ['a.glb', { kind: 'obj', path: 'a' }, { kind: 'gltf' }, { ...heightmap, size: [100] }, { ...heightmap, size: [0, 50] }, { ...heightmap, height: 0 }, { ...heightmap, height: NaN }]) {
+    for (const terrain of [undefined, null, { kind: 'gltf', path: 'a.glb' }, { kind: 'gltf', path: 'a.glb', bounds: { min: [-1, 0], max: [1, 0] } }, heightmap]) expect(validateLevel({ ...emptyLevel(), terrain }, catalog)).toEqual([])
+    for (const terrain of ['a.glb', { kind: 'obj', path: 'a' }, { kind: 'gltf' }, { kind: 'gltf', path: 'a.glb', bounds: { min: [2, 0], max: [1, 1] } }, { kind: 'gltf', path: 'a.glb', bounds: [0, 1] }, { ...heightmap, size: [100] }, { ...heightmap, size: [0, 50] }, { ...heightmap, height: 0 }, { ...heightmap, height: NaN }]) {
       expect(validateLevel({ ...emptyLevel(), terrain }, catalog)).toHaveLength(1)
     }
   })

@@ -13,12 +13,14 @@ import type { UiIconName } from './ui/icons'
 import { OVERLAY } from './overlay'
 import { typedLetter } from './shortcut'
 import { disposeTree, EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
+import { loadGltf } from '../three/gltf.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from '../three/map.js'
+import { freeName, splitMap, type SplitMap } from '../three/splitMap.js'
 import type { Catalog, Level, LevelEnvironment, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
 import { ENVIRONMENT_PRESETS, setEnvironment, turnSun } from '../core/environment.js'
 import type { StorageAdapter } from '../core/storage.js'
-import { contentTypes, contentUrl, isWithin, moveContent, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
-import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
+import { contentTypes, contentUrl, folderOf, isWithin, moveContent, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
+import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, setTransforms, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
 
 export interface EditorApi {
   getLevel(): Level
@@ -460,12 +462,22 @@ function removeFolder(path: string): void {
   )
 }
 
-async function checkMap(file: File, heightmap: HeightmapSize | null): Promise<void> {
+async function readMap(file: File, heightmap: HeightmapSize | null): Promise<ReturnType<typeof splitMap> | null> {
   const url = URL.createObjectURL(file)
   try {
-    const object = await loadMapObject(heightmap ? { kind: 'heightmap', url, ...heightmap } : { kind: 'gltf', url })
+    if (!heightmap) {
+      const gltf = await loadGltf(url)
+      try {
+        boundsOf(gltf.scene)
+        return splitMap(new Uint8Array(await file.arrayBuffer()), gltf)
+      } finally {
+        disposeTree(gltf.scene)
+      }
+    }
+    const object = await loadMapObject({ kind: 'heightmap', url, ...heightmap })
     boundsOf(object)
     disposeTree(object)
+    return null
   } catch (error) {
     throw new Error(`${file.name} cannot be used as a map: ${error instanceof Error ? error.message : 'the file cannot be read'}`)
   } finally {
@@ -473,18 +485,60 @@ async function checkMap(file: File, heightmap: HeightmapSize | null): Promise<vo
   }
 }
 
+async function addMapFolder(content: ContentAdapter, fileName: string, map: SplitMap): Promise<string> {
+  const { root, folders } = await content.list()
+  const taken = new Set(folders.filter((path) => folderOf(path) === root).map((path) => nameOf(path).toLowerCase()))
+  const folder = `${root}/${freeName(fileName.replace(/\.(glb|gltf)$/i, ''), taken)}`
+  const files = [map.terrain, ...map.pieces]
+  await content.createFolder(folder)
+  try {
+    for (const [index, { name, file }] of files.entries()) {
+      status.value = { kind: 'ok', text: `Separating ${fileName}: ${index + 1} of ${files.length} files…` }
+      await content.addModel!(`${folder}/${name}.glb`, new Blob([file]))
+    }
+  } catch (error) {
+    await content.removeFolder(folder)
+    throw error
+  }
+  return folder
+}
+
+function placeMap(folder: string, map: SplitMap): void {
+  let next: Level = { ...level.value, terrain: { kind: 'gltf', path: `${folder}/${map.terrain.name}.glb`, bounds: map.bounds } }
+  const transforms: Record<string, Transform> = {}
+  for (const { name, placements } of map.pieces) {
+    for (const transform of placements) {
+      const added = addObject(next, active.value!, `${folder}/${name}.glb`, transform.position)
+      next = added.level
+      transforms[added.id] = transform
+    }
+  }
+  level.value = setTransforms(next, transforms)
+  const skipped = map.withoutShape ? ` Left out, without a shape (lights, cameras, empties): ${map.withoutShape}.` : ''
+  status.value = { kind: 'ok', text: `${nameOf(folder)} loaded: ${Object.keys(transforms).length} objects, and ${map.terrain.name} as the terrain.${skipped} Save the level to keep it.` }
+}
+
 function loadMap(file: File, heightmap: HeightmapSize | null): void {
   loadingMap.value = false
-  let path = ''
+  let afterwards = (): void => {}
   void changeContent(
     async (content) => {
-      await checkMap(file, heightmap)
-      path = await content.addMap!(file)
+      const map = await readMap(file, heightmap)
+      if (map && 'pieces' in map && content.addModel) {
+        const folder = await addMapFolder(content, file.name, map)
+        afterwards = () => placeMap(folder, map)
+        return
+      }
+      const path = await content.addMap!(file)
+      const reason = map && 'keptWhole' in map ? ` It stays in one piece: ${map.keptWhole}.` : ''
+      afterwards = () => {
+        level.value = { ...level.value, terrain: heightmap ? { kind: 'heightmap', path, ...heightmap } : { kind: 'gltf', path } }
+        status.value = { kind: 'ok', text: `Map loaded from ${path}.${reason} Save the level to keep it.` }
+      }
     },
     () => {
       terrainHidden.value = false
-      level.value = { ...level.value, terrain: heightmap ? { kind: 'heightmap', path, ...heightmap } : { kind: 'gltf', path } }
-      status.value = { kind: 'ok', text: `Map loaded from ${path}. Save the level to keep it.` }
+      afterwards()
     },
   )
 }
@@ -647,8 +701,10 @@ const terrain = computed<EditorMap | null>(() => {
   const own = level.value.terrain
   if (own === undefined) return props.map ?? null
   if (own === null) return null
-  const { path, ...shape } = own
-  return { source: { ...shape, url: contentUrl(listing.value?.base ?? '/', path) } }
+  const url = contentUrl(listing.value?.base ?? '/', own.path)
+  if (own.kind === 'gltf') return { source: { kind: 'gltf', url }, bounds: own.bounds }
+  const { path: _, ...shape } = own
+  return { source: { ...shape, url } }
 })
 
 async function showMap(scene: EditorScene): Promise<void> {

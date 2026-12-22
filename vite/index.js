@@ -101,16 +101,18 @@ export default function levelEditor({ folder = 'level-editor' } = {}) {
         }
       })
 
-      server.middlewares.use(`${ENDPOINT}/maps`, async (request, response) => {
+      const receiveFile = (save) => async (request, response) => {
         try {
           if (request.method !== 'POST') return sendJson(response, 405, { error: 'Use POST' })
           if (!isSameSite(request) || request.headers['content-type'] !== 'application/octet-stream') return sendJson(response, 403, { error: 'Refused: not a request from the editor page' })
-          const name = new URL(request.url, 'http://localhost').searchParams.get('name')
-          sendJson(response, 200, { path: content.addMap(name, await readBytes(request)) })
+          const query = new URL(request.url, 'http://localhost').searchParams
+          sendJson(response, 200, { path: save(query, await readBytes(request)) })
         } catch (error) {
           sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) })
         }
-      })
+      }
+      server.middlewares.use(`${ENDPOINT}/maps`, receiveFile((query, bytes) => content.addMap(query.get('name'), bytes)))
+      server.middlewares.use(`${ENDPOINT}/models`, receiveFile((query, bytes) => content.addModel(query.get('path'), bytes)))
 
       server.middlewares.use(`${base}${folder}`, async (request, response, next) => {
         try {

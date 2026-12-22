@@ -1,5 +1,4 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
@@ -8,6 +7,7 @@ import type { Catalog, LevelEnvironment, LevelObject, Transform, Vec3 } from '..
 import { lightColor } from '../core/light-color.js'
 import { findType, isLight, isShape } from '../core/level.js'
 import { createEnvironment, type EnvironmentView } from './environment.js'
+import { loadGltf } from './gltf.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
 import { createPlacementGhost, DEFAULT_GHOST_COLOR } from './placementGhost.js'
 import { createShape, shapeGeometry } from './shapes.js'
@@ -243,7 +243,6 @@ export class EditorScene {
   private readonly propsRoot = new THREE.Group()
   private readonly placed = new Map<string, PlacedObject>()
   private readonly models = new Map<string, Promise<THREE.Object3D>>()
-  private readonly loader = new GLTFLoader()
   private readonly ghost = createPlacementGhost()
   private readonly raycaster = new THREE.Raycaster()
   private readonly ghostRest = new THREE.Vector3()
@@ -460,7 +459,7 @@ export class EditorScene {
   private model(url: string): Promise<THREE.Object3D> {
     let model = this.models.get(url)
     if (!model) {
-      model = this.loader.loadAsync(url).then((gltf) => gltf.scene)
+      model = loadGltf(url).then((gltf) => gltf.scene)
       model.catch(() => this.models.delete(url))
       this.models.set(url, model)
     }
@@ -730,7 +729,11 @@ export class EditorScene {
   }
 
   private groundHit(): THREE.Vector3 | null {
-    if (this.backdrop?.visible) return this.raycaster.intersectObject(this.backdrop, true)[0]?.point ?? null
+    const surfaces = [...this.placed.values()].flatMap(({ object }) => (object?.visible && !object.userData.light ? [object] : []))
+    if (this.backdrop?.visible) surfaces.push(this.backdrop)
+    const surface = this.raycaster.intersectObjects(surfaces, true)[0]
+    if (surface) return surface.point
+    if (this.backdrop?.visible) return null
     const hit = this.raycaster.ray.intersectPlane(this.floorPlane, new THREE.Vector3())
     return hit && hit.distanceTo(this.raycaster.ray.origin) <= this.camera.far ? hit : null
   }

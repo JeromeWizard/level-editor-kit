@@ -61,6 +61,15 @@ describe('content folder', () => {
     expect(() => content.addMap(name, Buffer.from('x'))).toThrow()
   })
 
+  it('adds a model to a folder, never over a file nor outside', () => {
+    content.addModel('level-editor/Props/well.glb', Buffer.from('one'))
+    expect(content.list().models).toContain('level-editor/Props/well.glb')
+    expect(() => content.addModel('level-editor/Props/well.glb', Buffer.from('two'))).toThrow(/EEXIST/)
+    expect(() => content.addModel('level-editor/Props/page.html', Buffer.from('x'))).toThrow(/\.glb/)
+    expect(() => content.addModel('level-editor/../secret.glb', Buffer.from('x'))).toThrow()
+    expect(() => content.addModel('level-editor/None/well.glb', Buffer.from('x'))).toThrow(/does not exist/)
+  })
+
   it('refuses a gltf map that needs other files', () => {
     expect(() => content.addMap('a.gltf', Buffer.from('{"buffers":[{"uri":"a.bin"}]}'))).toThrow(/a\.bin/)
     expect(existsSync(join(content.root, 'Maps'))).toBe(false)

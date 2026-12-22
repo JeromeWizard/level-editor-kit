@@ -7,6 +7,6 @@ export default defineConfig(({ command }) => ({
   define: command === 'build' ? { 'process.env.NODE_ENV': JSON.stringify('production') } : {},
   build: {
     lib: { entry: { index: 'src/index.ts', core: 'src/core/index.ts', environment: 'src/three/environment.ts' }, formats: ['es'] },
-    rollupOptions: { external: [/^three/] },
+    rollupOptions: { external: (id) => id.startsWith('three') && !id.includes('/draco/') },
   },
 }))

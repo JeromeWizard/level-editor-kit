@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { loadGltf } from './gltf.js'
 
 export interface Bounds {
   min: [number, number]
@@ -19,7 +19,7 @@ export interface EditorMap {
 const MAX_HEIGHTMAP_SEGMENTS = 256
 
 export async function loadMapObject(source: MapSource): Promise<THREE.Object3D> {
-  if (source.kind === 'gltf') return (await new GLTFLoader().loadAsync(source.url)).scene
+  if (source.kind === 'gltf') return (await loadGltf(source.url)).scene
   const image = await new THREE.ImageLoader().loadAsync(source.url)
   const cols = Math.min(image.width, MAX_HEIGHTMAP_SEGMENTS + 1)
   const rows = Math.min(image.height, MAX_HEIGHTMAP_SEGMENTS + 1)

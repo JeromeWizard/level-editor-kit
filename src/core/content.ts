@@ -13,6 +13,7 @@ export interface ContentAdapter {
   move(from: string, to: string): Promise<void>
   removeFolder(path: string): Promise<void>
   addMap?(file: File): Promise<string>
+  addModel?(path: string, file: Blob): Promise<void>
   watch?(onChange: () => void): () => void
 }
 
@@ -31,14 +32,17 @@ export function projectContent(): ContentAdapter {
   const send = async (body: Record<string, string>): Promise<void> => {
     await call('content', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   }
+  const upload = (route: string, body: Blob): Promise<{ path: string }> => call(route, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body })
   return {
     list: () => call<ContentListing>('content'),
     createFolder: (path) => send({ action: 'create', path }),
     move: (from, to) => send({ action: 'move', from, to }),
     removeFolder: (path) => send({ action: 'remove', path }),
     async addMap(file) {
-      const { path } = await call<{ path: string }>(`maps?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file })
-      return path
+      return (await upload(`maps?name=${encodeURIComponent(file.name)}`, file)).path
+    },
+    async addModel(path, file) {
+      await upload(`models?path=${encodeURIComponent(path)}`, file)
     },
     watch(onChange) {
       const source = new EventSource(`${ENDPOINT}/events`)

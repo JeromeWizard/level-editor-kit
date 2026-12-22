@@ -49,7 +49,8 @@ Give the element a height.
 ## The content folder
 
 With Vite, the editor gets a folder of its own in your project. Drop `.glb` or `.gltf` files in it: they show up in
-the content browser without a restart.
+the content browser without a restart. The editor reads models compressed with Draco; your game needs three's
+`DRACOLoader` to read them too.
 
 ```ts
 // vite.config.ts
@@ -199,18 +200,23 @@ editor.map = {
 
 - The **Terrain** row of the outliner hides it or deletes it. A level without terrain has a flat, unlimited ground at
   height 0. Undo brings the terrain back.
-- **Load map…** picks a `.glb`, a `.gltf` or an image to read as a heightmap. The file is copied to
-  `public/level-editor/Maps/`; a file with the same name is never overwritten. This needs `editor.content`; a custom
-  `ContentAdapter` supports it with `addMap(file)`.
+- **Load map…** picks a `.glb`, a `.gltf` or an image to read as a heightmap. This needs `editor.content`; a custom
+  `ContentAdapter` supports it with `addMap(file)`, and `addModel(path, file)` to separate the elements.
+- A 3D map is separated: Content gets a folder named after the file, with one `.glb` for each top element of the map.
+  Each one is placed where it was and listed in the outliner. The widest one becomes the terrain. Copies of the same
+  mesh share one file. Names and grouping come from the author of the map. Lights, cameras and animations are left out.
+- A map stays in one piece, in `public/level-editor/Maps/`, if it holds a single element, a skeleton, more than 2000
+  elements, or would weigh more than 256 MB once separated. So does a heightmap. The editor says why.
 - **Use the project map**, in the same window, goes back to `editor.map`.
 
 The choice is saved in the level as `terrain`: absent for the default map, `null` for none, or `{ kind, path }` (plus
-`size` and `height` for a heightmap). In your game, load the file at `contentUrl('/', terrain.path)`, from
+`size` and `height` for a heightmap, or `bounds` for a separated map). In your game, load the file at `contentUrl('/', terrain.path)`, from
 `level-editor-kit/core`.
 
 ### Placement
 
-- Objects are placed on the surface under the cursor: the terrain.
+- Objects are placed on the surface under the cursor: the terrain or another object. The test walk follows the same
+  surfaces.
 - `bounds` limits where objects are placed (the ghost turns red outside) and dragged with the gizmo. Values typed in
   the Details panel, duplicates and loaded levels are not clamped. By default it is the map's bounding box.
 - A heightmap is sampled at 257 × 257 points at most and centred on the origin.

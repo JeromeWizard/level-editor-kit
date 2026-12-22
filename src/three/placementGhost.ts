@@ -1,6 +1,6 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js'
+import { loadGltf } from './gltf.js'
 
 const VALID_COLOR = 0x00ff88
 const VALID_EMISSIVE_INT = 1.2
@@ -41,7 +41,6 @@ export function createPlacementGhost() {
 
   let content: THREE.Object3D | null = null
   const materials: THREE.MeshStandardMaterial[] = []
-  const loader = new GLTFLoader()
   const templateCache = new Map<string, THREE.Object3D>()
 
   let valid = true
@@ -90,7 +89,7 @@ export function createPlacementGhost() {
     const cached = templateCache.get(url)
     if (cached) return cloneModel(cached)
     try {
-      const gltf = await loader.loadAsync(url)
+      const gltf = await loadGltf(url)
       templateCache.set(url, gltf.scene)
       return cloneModel(gltf.scene)
     } catch {

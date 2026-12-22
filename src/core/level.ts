@@ -130,12 +130,19 @@ function isVec3(value: unknown): value is Vec3 {
   return Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === 'number' && Number.isFinite(n))
 }
 
+function isArea(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  const { min, max } = value
+  const isPoint = (point: unknown): point is number[] => Array.isArray(point) && point.length === 2 && point.every((n) => typeof n === 'number' && Number.isFinite(n))
+  return isPoint(min) && isPoint(max) && min.every((n, i) => n <= max[i]!)
+}
+
 function terrainError(terrain: unknown): string | null {
   if (terrain === undefined || terrain === null) return null
   if (!isPlainObject(terrain)) return 'Level terrain must be an object, or null for no terrain'
   if (terrain.kind !== 'gltf' && terrain.kind !== 'heightmap') return `Level terrain has an unknown kind "${String(terrain.kind)}"`
   if (typeof terrain.path !== 'string' || !terrain.path) return 'Level terrain needs a path'
-  if (terrain.kind === 'gltf') return null
+  if (terrain.kind === 'gltf') return terrain.bounds === undefined || isArea(terrain.bounds) ? null : 'Level terrain bounds must have a min and a max of two numbers, min below max'
   const isLength = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n > 0
   if (!Array.isArray(terrain.size) || terrain.size.length !== 2 || !terrain.size.every(isLength)) return 'Level terrain size must be two positive numbers'
   return isLength(terrain.height) ? null : 'Level terrain height must be a positive number'

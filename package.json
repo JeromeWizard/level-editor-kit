@@ -1,13 +1,14 @@
 {
   "name": "level-editor-kit",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "A UE5-style level editor for three.js games, shipped as a Web Component.",
   "type": "module",
   "license": "MIT",
   "files": [
     "dist",
     "vite",
-    "src/editor/fonts/LICENSE-*.txt"
+    "src/editor/fonts/LICENSE-*.txt",
+    "src/three/LICENSE-Draco.txt"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
