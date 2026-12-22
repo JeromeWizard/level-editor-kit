@@ -12,14 +12,15 @@ export interface ContentAdapter {
   createFolder(path: string): Promise<void>
   move(from: string, to: string): Promise<void>
   removeFolder(path: string): Promise<void>
+  addMap?(file: File): Promise<string>
   watch?(onChange: () => void): () => void
 }
 
 const ENDPOINT = '/__level-editor'
 
 export function projectContent(): ContentAdapter {
-  async function call<T>(init?: RequestInit): Promise<T> {
-    const response = await fetch(`${ENDPOINT}/content`, init)
+  async function call<T>(route: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(`${ENDPOINT}/${route}`, init)
     if (!response.headers.get('content-type')?.includes('application/json')) {
       throw new Error('The content folder needs the Vite dev server with the level-editor-kit/vite plugin.')
     }
@@ -28,13 +29,17 @@ export function projectContent(): ContentAdapter {
     return body
   }
   const send = async (body: Record<string, string>): Promise<void> => {
-    await call({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    await call('content', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   }
   return {
-    list: () => call<ContentListing>(),
+    list: () => call<ContentListing>('content'),
     createFolder: (path) => send({ action: 'create', path }),
     move: (from, to) => send({ action: 'move', from, to }),
     removeFolder: (path) => send({ action: 'remove', path }),
+    async addMap(file) {
+      const { path } = await call<{ path: string }>(`maps?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file })
+      return path
+    },
     watch(onChange) {
       const source = new EventSource(`${ENDPOINT}/events`)
       source.addEventListener('message', onChange)
@@ -59,12 +64,16 @@ export function movedPath(path: string, from: string, to: string): string {
   return isWithin(path, from) ? to + path.slice(from.length) : path
 }
 
+export function contentUrl(base: string, path: string): string {
+  return base + path.split('/').map(encodeURIComponent).join('/')
+}
+
 export function contentTypes(listing: Pick<ContentListing, 'base' | 'models'>): ObjectType[] {
   return listing.models.map((path) => ({
     id: path,
     label: nameOf(path).replace(/\.(glb|gltf)$/i, ''),
     category: folderOf(path),
-    model: listing.base + path.split('/').map(encodeURIComponent).join('/'),
+    model: contentUrl(listing.base, path),
   }))
 }
 
@@ -84,10 +93,14 @@ export function moveObjectTypes(objects: readonly LevelObject[], from: string, t
 
 export function moveContent(level: Level, from: string, to: string): Level {
   const colors = Object.entries(level.folderColors ?? {}).map(([path, color]): [string, string] => [movedPath(path, from, to), color])
-  return withFolderColors({ ...level, objects: moveObjectTypes(level.objects, from, to) }, colors)
+  const moved: Level = { ...level, objects: moveObjectTypes(level.objects, from, to) }
+  if (level.terrain) moved.terrain = { ...level.terrain, path: movedPath(level.terrain.path, from, to) }
+  return withFolderColors(moved, colors)
 }
 
 export function removeContent(level: Level, folder: string): Level {
   const colors = Object.entries(level.folderColors ?? {}).filter(([path]) => !isWithin(path, folder))
-  return withFolderColors({ ...level, objects: level.objects.filter((o) => !isWithin(o.type, folder)) }, colors)
+  const kept: Level = { ...level, objects: level.objects.filter((o) => !isWithin(o.type, folder)) }
+  if (level.terrain && isWithin(level.terrain.path, folder)) kept.terrain = null
+  return withFolderColors(kept, colors)
 }

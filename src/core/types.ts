@@ -34,9 +34,14 @@ export interface LevelObject {
   group?: string
 }
 
+export type LevelTerrain =
+  | { kind: 'gltf'; path: string }
+  | { kind: 'heightmap'; path: string; size: [number, number]; height: number }
+
 export interface Level {
   version: 1
   name?: string
+  terrain?: LevelTerrain | null
   folderColors?: Record<string, string>
   objects: LevelObject[]
 }

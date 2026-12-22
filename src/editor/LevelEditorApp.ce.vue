@@ -3,16 +3,17 @@ import { computed, markRaw, onMounted, onUnmounted, provide, ref, shallowRef, us
 import EditorContentBrowser, { type ContentEntry } from './components/EditorContentBrowser.vue'
 import EditorSearchSelect, { type SelectOption } from './components/EditorSearchSelect.vue'
 import EditorDetails from './components/EditorDetails.vue'
+import EditorMapDialog, { type HeightmapSize } from './components/EditorMapDialog.vue'
 import EditorOutliner from './components/EditorOutliner.vue'
 import EditorQuickAdd from './components/EditorQuickAdd.vue'
 import UiIcon from './ui/UiIcon.vue'
 import type { UiIconName } from './ui/icons'
 import { OVERLAY } from './overlay'
-import { EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
-import type { Bounds, EditorMap } from '../three/map.js'
+import { disposeTree, EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
+import { boundsOf, loadMapObject, type Bounds, type EditorMap } from '../three/map.js'
 import type { Catalog, Level, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
 import type { StorageAdapter } from '../core/storage.js'
-import { contentTypes, isWithin, moveContent, moveObjectTypes, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
+import { contentTypes, contentUrl, isWithin, moveContent, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
 import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
 
 export interface EditorApi {
@@ -78,6 +79,9 @@ const hiddenIds = ref<string[]>([])
 const materialSlotsById = ref<Record<string, string[]>>({})
 const status = ref<{ kind: 'ok' | 'error'; text: string } | null>(null)
 const walking = ref(false)
+const terrainHidden = ref(false)
+const terrainError = ref<string | null>(null)
+const loadingMap = ref(false)
 const mapBounds = shallowRef<Bounds | null>(null)
 const mapSize = computed(() => {
   const b = mapBounds.value
@@ -136,6 +140,7 @@ let commitTimer: ReturnType<typeof setTimeout> | null = null
 
 watch([editor, () => level.value.objects], ([scene, objects]) => scene?.syncObjects(objects), { deep: true })
 watch([editor, selectedIds], ([scene, ids]) => scene?.select(ids))
+watch([editor, terrainHidden], ([scene, hidden]) => scene?.setTerrainHidden(hidden))
 watch([editor, hiddenIds], ([scene, ids]) => scene?.setHidden(ids))
 watch([editor, gizmoMode, gizmoAxis], ([scene, mode, axis]) => scene?.setGizmoMode(mode, axis))
 watch([editor, translationSnap, rotationSnap, scaleSnap], ([scene, t, r, s]) => scene?.setSnaps(t, r, s))
@@ -182,7 +187,12 @@ function toggleHidden(id: string): void {
   hiddenIds.value = hiddenIds.value.includes(id) ? hiddenIds.value.filter((h) => h !== id) : [...hiddenIds.value, id]
 }
 
-const snapshot = (): string => JSON.stringify(level.value.objects)
+type EditState = Pick<Level, 'version' | 'objects' | 'terrain'>
+
+const snapshot = (): string => {
+  const { version, objects, terrain } = level.value
+  return JSON.stringify({ version, objects, terrain } satisfies EditState)
+}
 const canUndo = computed(() => historyIndex.value > 0)
 const canRedo = computed(() => historyIndex.value < history.value.length - 1)
 
@@ -200,7 +210,10 @@ function restoreHistory(index: number): void {
   if (saved === undefined) return
   restoring = true
   historyIndex.value = index
-  level.value.objects = JSON.parse(saved) as LevelObject[]
+  const { objects, terrain } = JSON.parse(saved) as EditState
+  level.value.objects = objects
+  if (terrain === undefined) delete level.value.terrain
+  else level.value.terrain = terrain
   selectedIds.value = selectedIds.value.filter((id) => level.value.objects.some((p) => p.id === id))
 }
 
@@ -215,7 +228,7 @@ function redo(): void {
 }
 
 watch(
-  () => level.value.objects,
+  () => [level.value.objects, level.value.terrain],
   () => {
     if (restoring) {
       restoring = false
@@ -244,6 +257,7 @@ function resetEditing(next: Level): void {
   savedSnapshot.value = JSON.stringify(next)
   selectedId.value = null
   hiddenIds.value = []
+  terrainHidden.value = false
   materialSlotsById.value = {}
   history.value = []
   historyIndex.value = -1
@@ -404,8 +418,12 @@ async function changeContent(change: (content: ContentAdapter) => Promise<void>,
   }
 }
 
-function rewriteHistory(rewrite: (objects: LevelObject[]) => LevelObject[]): void {
-  history.value = history.value.map((saved) => JSON.stringify(rewrite(JSON.parse(saved) as LevelObject[])))
+function rewriteHistory(rewrite: (state: EditState) => EditState): void {
+  history.value = history.value.map((saved) => JSON.stringify(rewrite(JSON.parse(saved) as EditState)))
+}
+
+function holdsTerrain(folder: string): boolean {
+  return !!level.value.terrain && isWithin(level.value.terrain.path, folder)
 }
 
 function createFolder(path: string): void {
@@ -413,13 +431,13 @@ function createFolder(path: string): void {
 }
 
 function moveInContent(from: string, to: string): void {
-  const used = usedIn(from)
+  const linked = usedIn(from) > 0 || holdsTerrain(from)
   void changeContent(
     (content) => content.move(from, to),
     () => {
-      rewriteHistory((objects) => moveObjectTypes(objects, from, to))
+      rewriteHistory((state) => moveContent(state, from, to))
       level.value = moveContent(level.value, from, to)
-      if (used) status.value = { kind: 'ok', text: `Moved to ${to}. Save the level to keep its objects linked: ${used}.` }
+      if (linked) status.value = { kind: 'ok', text: `Moved to ${to}. Save the level to keep its links.` }
     },
   )
 }
@@ -429,12 +447,53 @@ function removeFolder(path: string): void {
   void changeContent(
     (content) => content.removeFolder(path),
     () => {
-      rewriteHistory((objects) => objects.filter((o) => !isWithin(o.type, path)))
+      rewriteHistory((state) => removeContent(state, path))
       level.value = removeContent(level.value, path)
       selectedIds.value = selectedIds.value.filter((id) => level.value.objects.some((p) => p.id === id))
       status.value = { kind: 'ok', text: `Deleted ${nameOf(path)}.${used ? ` Objects removed from the level: ${used}. Save it.` : ''}` }
     },
   )
+}
+
+async function checkMap(file: File, heightmap: HeightmapSize | null): Promise<void> {
+  const url = URL.createObjectURL(file)
+  try {
+    const object = await loadMapObject(heightmap ? { kind: 'heightmap', url, ...heightmap } : { kind: 'gltf', url })
+    boundsOf(object)
+    disposeTree(object)
+  } catch (error) {
+    throw new Error(`${file.name} cannot be used as a map: ${error instanceof Error ? error.message : 'the file cannot be read'}`)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+function loadMap(file: File, heightmap: HeightmapSize | null): void {
+  loadingMap.value = false
+  let path = ''
+  void changeContent(
+    async (content) => {
+      await checkMap(file, heightmap)
+      path = await content.addMap!(file)
+    },
+    () => {
+      terrainHidden.value = false
+      level.value = { ...level.value, terrain: heightmap ? { kind: 'heightmap', path, ...heightmap } : { kind: 'gltf', path } }
+      status.value = { kind: 'ok', text: `Map loaded from ${path}. Save the level to keep it.` }
+    },
+  )
+}
+
+function removeTerrain(): void {
+  terrainHidden.value = false
+  level.value = { ...level.value, terrain: null }
+}
+
+function useProjectMap(): void {
+  loadingMap.value = false
+  terrainHidden.value = false
+  const { terrain: _, ...rest } = level.value
+  level.value = rest
 }
 
 function colorFolder(path: string, hex: string | null): void {
@@ -541,17 +600,30 @@ function pick(typeId: string): void {
   })
 }
 
-async function showMap(map: EditorMap): Promise<void> {
+const terrain = computed<EditorMap | null>(() => {
+  const own = level.value.terrain
+  if (own === undefined) return props.map ?? null
+  if (own === null) return null
+  const { path, ...shape } = own
+  return { source: { ...shape, url: contentUrl(listing.value?.base ?? '/', path) } }
+})
+
+async function showMap(scene: EditorScene): Promise<void> {
+  terrainError.value = null
   try {
-    await editor.value?.setMap(map)
-    mapBounds.value = editor.value?.mapBounds ?? null
+    await scene.setMap(terrain.value)
   } catch (error) {
-    loadError.value = `The map could not be loaded: ${errorText(error)}`
-    emitEvent('editor-error', { message: loadError.value })
+    terrainError.value = `The map could not be loaded: ${errorText(error)}`
+    emitEvent('editor-error', { message: terrainError.value })
   }
+  mapBounds.value = scene.mapBounds
 }
 
-async function start(catalog: Catalog, map: EditorMap): Promise<void> {
+watch([editor, () => JSON.stringify(terrain.value)], ([scene]) => {
+  if (scene) void showMap(scene)
+})
+
+async function start(catalog: Catalog): Promise<void> {
   try {
     validateCatalog(catalog)
   } catch (error) {
@@ -573,7 +645,6 @@ async function start(catalog: Catalog, map: EditorMap): Promise<void> {
   scene.onMaterials = (id, slots) => (materialSlotsById.value = { ...materialSlotsById.value, [id]: slots })
   scene.onQuickAdd = (at, point) => (quickAdd.value = { ...at, point })
   editor.value = markRaw(scene)
-  await showMap(map)
   if (props.content) {
     try {
       await refreshContent()
@@ -588,9 +659,9 @@ async function start(catalog: Catalog, map: EditorMap): Promise<void> {
 }
 
 watch(
-  () => [props.catalog, props.map] as const,
-  ([catalog, map]) => {
-    if (!active.value && !loadError.value && catalog && map && viewportRef.value) void start(catalog, map)
+  () => props.catalog,
+  (catalog) => {
+    if (!active.value && !loadError.value && catalog && viewportRef.value) void start(catalog)
   },
 )
 
@@ -598,13 +669,6 @@ watch(
   () => props.catalog,
   (catalog) => {
     if (active.value && catalog !== sourceCatalog) fail(new Error('The catalog cannot change after the editor started: create a new <level-editor>'))
-  },
-)
-
-watch(
-  () => props.map,
-  (map) => {
-    if (active.value && map) void showMap(map)
   },
 )
 
@@ -619,7 +683,7 @@ onMounted(() => {
   host?.attach?.({ getLevel, loadLevel })
   commitHistory()
   window.addEventListener('keydown', onKeyDown)
-  if (props.catalog && props.map) void start(props.catalog, props.map)
+  if (props.catalog) void start(props.catalog)
 })
 
 onUnmounted(() => {
@@ -639,6 +703,7 @@ onUnmounted(() => {
       <span v-if="mapSize" class="le-btn le-btn-sm le-btn-ghost pointer-events-none">
         <UiIcon name="map" :size="14" /> {{ mapSize }}
       </span>
+      <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !content?.addMap" :title="content?.addMap ? 'Load your own terrain' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
       <div class="ml-auto flex flex-wrap items-center gap-1">
         <button type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
         <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !storage" @click="openLevel">Open…</button>
@@ -653,6 +718,7 @@ onUnmounted(() => {
       </div>
       <p v-if="status" :class="['m-0 w-full whitespace-pre-line text-sm font-bold', status.kind === 'error' ? 'text-red-400' : 'text-mint']">{{ status.text }}</p>
       <p v-if="loadError" class="m-0 w-full text-sm font-bold text-red-400">{{ loadError }}</p>
+      <p v-if="terrainError" class="m-0 w-full text-sm font-bold text-red-400">{{ terrainError }}</p>
       <p v-if="sceneError" class="m-0 w-full text-sm font-bold text-red-400">{{ sceneError }}</p>
     </header>
     <div class="flex min-h-0 flex-1 gap-2 p-2">
@@ -698,11 +764,15 @@ onUnmounted(() => {
           :selected-ids="selectedIds"
           :hidden="hiddenIds"
           :collapsed="collapsed.outliner"
+          :terrain="terrain !== null"
+          :terrain-hidden="terrainHidden"
           :label-of="labelOf"
           :type-of="typeOf"
           @select="pickProp"
           @toggle-hidden="toggleHidden"
           @remove="removeProp"
+          @toggle-terrain="terrainHidden = !terrainHidden"
+          @remove-terrain="removeTerrain"
           @toggle="collapsed.outliner = !collapsed.outliner"
         />
         <div v-if="!collapsed.outliner && !collapsed.details" class="my-1 h-1.5 shrink-0 cursor-row-resize rounded bg-ink-800 hover:bg-pool/60" title="Drag to resize" @pointerdown="startResize('outliner', $event)" />
@@ -731,6 +801,7 @@ onUnmounted(() => {
       :root="listing?.root ?? null"
       :colors="level.folderColors ?? {}"
       :used-in="usedIn"
+      :terrain-path="level.terrain?.path ?? null"
       :armed-id="armedId"
       @toggle="collapsed.browser = !collapsed.browser"
       @pick="pick"
@@ -739,6 +810,7 @@ onUnmounted(() => {
       @remove="removeFolder"
       @color="colorFolder"
     />
+    <EditorMapDialog v-if="loadingMap" :can-reset="level.terrain !== undefined && !!map" @load="loadMap" @reset="useProjectMap" @cancel="loadingMap = false" />
     <EditorQuickAdd v-if="quickAdd" :key="`${quickAdd.x}:${quickAdd.y}`" :x="quickAdd.x" :y="quickAdd.y" :light-count="lightCount" @pick="pickQuickAdd" @close="quickAdd = null" />
   </div>
   <div ref="overlayRef" />

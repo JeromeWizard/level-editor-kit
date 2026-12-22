@@ -50,6 +50,22 @@ describe('content folder', () => {
     expect(existsSync(join(base, 'outside', 'kept'))).toBe(true)
   })
 
+  it('adds a map without overwriting, and reuses an identical file', () => {
+    expect(content.addMap('island.glb', Buffer.from('one'))).toBe('level-editor/Maps/island.glb')
+    expect(content.addMap('island.glb', Buffer.from('one'))).toBe('level-editor/Maps/island.glb')
+    expect(content.addMap('island.glb', Buffer.from('two'))).toBe('level-editor/Maps/island-2.glb')
+    expect(content.list().models).toEqual(expect.arrayContaining(['level-editor/Maps/island.glb', 'level-editor/Maps/island-2.glb']))
+  })
+
+  it.each(['../../secret.png', 'a/b.glb', '.hidden.glb', 'page.html', null])('refuses the map name %s', (name) => {
+    expect(() => content.addMap(name, Buffer.from('x'))).toThrow()
+  })
+
+  it('refuses a gltf map that needs other files', () => {
+    expect(() => content.addMap('a.gltf', Buffer.from('{"buffers":[{"uri":"a.bin"}]}'))).toThrow(/a\.bin/)
+    expect(existsSync(join(content.root, 'Maps'))).toBe(false)
+  })
+
   it('never overwrites, never nests a folder in itself, never changes an extension', () => {
     content.create('level-editor/Town')
     expect(() => content.create('level-editor/Town')).toThrow(/already exists/)

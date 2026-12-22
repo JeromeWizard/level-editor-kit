@@ -129,12 +129,25 @@ function isVec3(value: unknown): value is Vec3 {
   return Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === 'number' && Number.isFinite(n))
 }
 
+function terrainError(terrain: unknown): string | null {
+  if (terrain === undefined || terrain === null) return null
+  if (!isPlainObject(terrain)) return 'Level terrain must be an object, or null for no terrain'
+  if (terrain.kind !== 'gltf' && terrain.kind !== 'heightmap') return `Level terrain has an unknown kind "${String(terrain.kind)}"`
+  if (typeof terrain.path !== 'string' || !terrain.path) return 'Level terrain needs a path'
+  if (terrain.kind === 'gltf') return null
+  const isLength = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n > 0
+  if (!Array.isArray(terrain.size) || terrain.size.length !== 2 || !terrain.size.every(isLength)) return 'Level terrain size must be two positive numbers'
+  return isLength(terrain.height) ? null : 'Level terrain height must be a positive number'
+}
+
 export function validateLevel(value: unknown, catalog: Catalog): string[] {
   if (typeof value !== 'object' || value === null) return ['Level must be an object']
   const level = value as Partial<Level>
   if (level.version !== LEVEL_VERSION) return [`Unsupported level version ${String(level.version)}`]
   if (!Array.isArray(level.objects)) return ['Level has no objects array']
   if (level.name !== undefined && typeof level.name !== 'string') return ['Level name must be text']
+  const brokenTerrain = terrainError(level.terrain)
+  if (brokenTerrain) return [brokenTerrain]
   if (level.folderColors !== undefined) {
     if (!isPlainObject(level.folderColors)) return ['Level folderColors must be an object']
     const broken = Object.entries(level.folderColors).find(([, color]) => typeof color !== 'string' || !HEX.test(color))

@@ -1,8 +1,15 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 
 const MODEL = /\.(glb|gltf)$/i
+const MAP = /\.(glb|gltf|png|jpe?g|webp)$/i
+const MAPS_FOLDER = 'Maps'
 const FORBIDDEN = /[\\<>:"|?*\u0000-\u001f]/
+
+function linkedFile(gltf) {
+  const { buffers = [], images = [] } = JSON.parse(gltf)
+  return [...buffers, ...images].find(({ uri }) => uri && !uri.startsWith('data:'))?.uri
+}
 
 export function openContent(directory) {
   mkdirSync(directory, { recursive: true })
@@ -69,9 +76,27 @@ export function openContent(directory) {
 
   function refuseSplitGltf(file) {
     if (!/\.gltf$/i.test(file)) return
-    const { buffers = [], images = [] } = JSON.parse(readFileSync(file, 'utf8'))
-    const linked = [...buffers, ...images].find(({ uri }) => uri && !uri.startsWith('data:'))
-    if (linked) throw new Error(`${basename(file)} needs ${linked.uri} beside it: move their folder instead`)
+    const linked = linkedFile(readFileSync(file, 'utf8'))
+    if (linked) throw new Error(`${basename(file)} needs ${linked} beside it: move their folder instead`)
+  }
+
+  function addMap(fileName, bytes) {
+    if (typeof fileName !== 'string' || !MAP.test(fileName)) throw new Error('A map is a .glb, .gltf, .png, .jpg or .webp file')
+    const extension = extname(fileName)
+    const linked = extension.toLowerCase() === '.gltf' && linkedFile(bytes.toString('utf8'))
+    if (linked) throw new Error(`${fileName} needs ${linked} beside it: export the map as one .glb file`)
+    const folder = `${name}/${MAPS_FOLDER}`
+    locateChild(folder)
+    mkdirSync(locate(folder), { recursive: true })
+    for (let copy = 1; ; copy++) {
+      const path = `${folder}/${copy === 1 ? fileName : `${basename(fileName, extension)}-${copy}${extension}`}`
+      const target = locateChild(path)
+      if (!existsSync(target)) {
+        writeFileSync(target, bytes, { flag: 'wx' })
+        return path
+      }
+      if (statSync(target).isFile() && readFileSync(target).equals(bytes)) return path
+    }
   }
 
   function removeFolder(path) {
@@ -80,5 +105,5 @@ export function openContent(directory) {
     rmSync(target, { recursive: true })
   }
 
-  return { root, name, list, create, move, removeFolder }
+  return { root, name, list, create, move, addMap, removeFolder }
 }

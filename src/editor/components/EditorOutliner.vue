@@ -9,11 +9,13 @@ const outliner = defineProps<{
   selectedIds: readonly string[]
   hidden: string[]
   collapsed: boolean
+  terrain: boolean
+  terrainHidden: boolean
   labelOf: (object: LevelObject) => string
   typeOf: (object: LevelObject) => string
 }>()
 
-const emit = defineEmits<{ select: [id: string, how: SelectHow]; toggleHidden: [id: string]; remove: [id: string]; toggle: [] }>()
+const emit = defineEmits<{ select: [id: string, how: SelectHow]; toggleHidden: [id: string]; remove: [id: string]; toggle: []; toggleTerrain: []; removeTerrain: [] }>()
 
 type SortColumn = 'label' | 'type'
 
@@ -36,6 +38,8 @@ function sortBy(column: SortColumn): void {
   else if (!sort.value.descending) sort.value = { column, descending: true }
   else sort.value = null
 }
+
+const terrainShown = computed(() => outliner.terrain && 'terrain map'.includes(search.value.trim().toLowerCase()))
 
 const shown = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -73,6 +77,16 @@ const shown = computed(() => {
       <span />
     </div>
     <ul class="m-0 min-h-0 flex-1 list-none overflow-y-auto p-0">
+      <li v-if="terrainShown" class="grid grid-cols-[24px_1fr_88px_20px] items-center gap-x-2 px-3 py-1 text-sm text-mist hover:bg-white/5">
+        <button type="button" :title="terrainHidden ? 'Show' : 'Hide'" :class="terrainHidden ? 'opacity-30' : ''" @click="emit('toggleTerrain')">
+          <UiIcon name="eye" :size="14" />
+        </button>
+        <span class="truncate font-bold">Terrain</span>
+        <span class="truncate text-xs">Map</span>
+        <button type="button" title="Delete the terrain" aria-label="Delete the terrain" class="text-mist hover:text-red-400" @click="emit('removeTerrain')">
+          <UiIcon name="trash" :size="14" />
+        </button>
+      </li>
       <li
         v-for="prop in shown"
         :key="prop.id"

@@ -5,7 +5,7 @@ A level editor in the spirit of the Unreal Engine editor, for three.js games. It
 
 - **Viewport**: orbit, fly, place on the surface under the cursor, move / rotate / scale gizmo with snaps, box select,
   test walk at eye height.
-- **Outliner**: every placed object with search and sortable columns, hide it in the editor, shift-click to multi-select.
+- **Outliner**: the terrain and every placed object, with search and sortable columns, hide it in the editor, shift-click to multi-select.
 - **Details**: a Tweakpane transform panel, the properties you declared for that type, and a colour per material slot
   (colour picker with recent colours and an eyedropper).
 - **Content browser**: a real folder of your project, where you create, rename, colour and delete folders, next to the
@@ -41,7 +41,8 @@ npm install level-editor-kit three
 </script>
 ```
 
-Importing `level-editor-kit` registers the `<level-editor>` element. The editor starts once `catalog` and `map` are set.
+Importing `level-editor-kit` registers the `<level-editor>` element. The editor starts once `catalog` is set. Without a `map`, it starts on an empty
+ground.
 Give the element a height.
 
 ## The content folder
@@ -149,7 +150,24 @@ editor.map = {
 }
 ```
 
-- Objects are placed on the surface under the cursor: the map or an object already placed.
+### Terrain of a level
+
+`editor.map` is the default terrain. In the editor, each level can change it:
+
+- The **Terrain** row of the outliner hides it or deletes it. A level without terrain has a flat, unlimited ground at
+  height 0. Undo brings the terrain back.
+- **Load map…** picks a `.glb`, a `.gltf` or an image to read as a heightmap. The file is copied to
+  `public/level-editor/Maps/`; a file with the same name is never overwritten. This needs `editor.content`; a custom
+  `ContentAdapter` supports it with `addMap(file)`.
+- **Use the project map**, in the same window, goes back to `editor.map`.
+
+The choice is saved in the level as `terrain`: absent for the default map, `null` for none, or `{ kind, path }` (plus
+`size` and `height` for a heightmap). In your game, load the file at `contentUrl('/', terrain.path)`, from
+`level-editor-kit/core`.
+
+### Placement
+
+- Objects are placed on the surface under the cursor: the terrain.
 - `bounds` limits where objects are placed (the ghost turns red outside) and dragged with the gizmo. Values typed in
   the Details panel, duplicates and loaded levels are not clamped. By default it is the map's bounding box.
 - A heightmap is sampled at 257 × 257 points at most and centred on the origin.
@@ -169,8 +187,8 @@ The editor works on a JSON level document:
 }
 ```
 
-Rotation is in radians, Euler order YXZ; the Details panel edits it in degrees. `name`, `group`, `materials` and
-`folderColors` are present only when set.
+Rotation is in radians, Euler order YXZ; the Details panel edits it in degrees. `name`, `terrain`, `group`,
+`materials` and `folderColors` are present only when set.
 
 Give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
 `fileAdapter` does), and the Open… and Save buttons use it. If the stored level cannot be loaded (invalid JSON, a type

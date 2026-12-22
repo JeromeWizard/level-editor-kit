@@ -42,6 +42,7 @@ const CLICK_SLOP_PX = 5
 const GHOST_LIFT = 0.5
 const EYE_HEIGHT = 1.6
 const WALK_SPEED = 3.2
+const BLANK_AREA: Bounds = { min: [-30, -30], max: [30, 30] }
 const WALK_MARGIN = 0.25
 const MIN_SCALE = 0.05
 const STEP_UP = 0.6
@@ -150,7 +151,7 @@ function releaseObject(object: THREE.Object3D): void {
   })
 }
 
-function disposeTree(object: THREE.Object3D): void {
+export function disposeTree(object: THREE.Object3D): void {
   object.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) return
     node.geometry.dispose()
@@ -184,6 +185,8 @@ export class EditorScene {
   private backdrop: THREE.Object3D | null = null
   private grid: THREE.GridHelper | null = null
   private mapToken = 0
+  private terrainHidden = false
+  private framedArea = ''
   private readonly gizmo: TransformControls
   private readonly selectionBounds = new THREE.Box3()
   private readonly selectionBox = new THREE.Box3Helper(this.selectionBounds, 0xffc94d)
@@ -273,10 +276,24 @@ export class EditorScene {
     return this.bounds
   }
 
-  async setMap(map: EditorMap): Promise<void> {
+  async setMap(map: EditorMap | null): Promise<void> {
     const token = ++this.mapToken
-    const object = await loadMapObject(map.source)
+    if (!map) return this.showGround(null, null)
+    let object: THREE.Object3D
+    let bounds: Bounds
+    try {
+      object = await loadMapObject(map.source)
+      bounds = map.bounds ?? boundsOf(object)
+    } catch (error) {
+      if (token !== this.mapToken) return
+      this.showGround(null, null)
+      throw error
+    }
     if (token !== this.mapToken) return disposeTree(object)
+    this.showGround(object, bounds, map.gridSize)
+  }
+
+  private showGround(backdrop: THREE.Object3D | null, bounds: Bounds | null, cell = 1): void {
     if (this.backdrop) {
       this.scene.remove(this.backdrop)
       disposeTree(this.backdrop)
@@ -285,21 +302,32 @@ export class EditorScene {
       this.scene.remove(this.grid)
       this.grid.dispose()
     }
-    this.backdrop = object
-    this.scene.add(object)
-    this.bounds = map.bounds ?? boundsOf(object)
-    const { min, max } = this.bounds
+    this.backdrop = backdrop
+    this.bounds = bounds
+    if (backdrop) {
+      backdrop.visible = !this.terrainHidden
+      this.scene.add(backdrop)
+    }
+    const { min, max } = bounds ?? BLANK_AREA
     const reach = Math.max(max[0] - min[0], max[1] - min[1])
-    const cell = map.gridSize ?? 1
     this.grid = new THREE.GridHelper(reach, Math.max(1, Math.round(reach / cell)), 0x55607a, 0x3a4258)
     this.grid.position.set((min[0] + max[0]) / 2, 0.01, (min[1] + max[1]) / 2)
     this.grid.raycast = () => {}
     this.scene.add(this.grid)
+    const area = JSON.stringify([min, max])
+    if (area === this.framedArea || (!bounds && this.framedArea)) return
+    this.framedArea = area
+    this.focus = null
     this.camera.far = Math.max(200, reach * 4)
     this.camera.updateProjectionMatrix()
     this.controls.target.set((min[0] + max[0]) / 2, 0, (min[1] + max[1]) / 2)
     this.camera.position.set(this.controls.target.x + reach * 0.4, reach * 0.6, this.controls.target.z + reach * 0.4)
     this.controls.update()
+  }
+
+  setTerrainHidden(hidden: boolean): void {
+    this.terrainHidden = hidden
+    if (this.backdrop) this.backdrop.visible = !hidden
   }
 
   syncObjects(objects: readonly LevelObject[]): void {
@@ -533,23 +561,27 @@ export class EditorScene {
     return this.placement !== null
   }
 
+  private groundHit(): THREE.Vector3 | null {
+    if (this.backdrop?.visible) return this.raycaster.intersectObject(this.backdrop, true)[0]?.point ?? null
+    const hit = this.raycaster.ray.intersectPlane(this.floorPlane, new THREE.Vector3())
+    return hit && hit.distanceTo(this.raycaster.ray.origin) <= this.camera.far ? hit : null
+  }
+
   private groundBelow(x: number, fromY: number, z: number): number | null {
-    if (!this.backdrop) return null
     this.raycaster.set(new THREE.Vector3(x, fromY, z), new THREE.Vector3(0, -1, 0))
-    const hit = this.raycaster.intersectObject(this.backdrop, true)[0]
-    return hit ? Number(hit.point.y.toFixed(4)) : null
+    const hit = this.groundHit()
+    return hit ? Number(hit.y.toFixed(4)) : null
   }
 
   private surfacePoint(event: MouseEvent): Vec3 | null {
     this.setRay(event)
-    if (!this.backdrop) return null
-    const hit = this.raycaster.intersectObject(this.backdrop, true)[0]
+    const hit = this.groundHit()
     if (!hit) return null
-    return [snapTo(hit.point.x, this.translationSnap), Number(hit.point.y.toFixed(4)), snapTo(hit.point.z, this.translationSnap)]
+    return [snapTo(hit.x, this.translationSnap), Number(hit.y.toFixed(4)), snapTo(hit.z, this.translationSnap)]
   }
 
   private insideBounds(point: Vec3): boolean {
-    if (!this.bounds) return false
+    if (!this.bounds) return true
     const { min, max } = this.bounds
     return point[0] >= min[0] && point[0] <= max[0] && point[2] >= min[1] && point[2] <= max[1]
   }
@@ -730,13 +762,12 @@ export class EditorScene {
   }
 
   private aimedGround(): THREE.Vector3 | null {
-    if (!this.backdrop) return null
     this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera)
-    return this.raycaster.intersectObject(this.backdrop, true)[0]?.point ?? null
+    return this.groundHit()
   }
 
   async startWalk(): Promise<boolean> {
-    if (this.walking || !this.bounds) return false
+    if (this.walking) return false
     const start = this.aimedGround()
     if (!start) {
       this.onError('Aim the view at the ground of the map to start walking there.')
@@ -791,7 +822,6 @@ export class EditorScene {
   }
 
   private walk(dt: number): void {
-    if (!this.bounds) return
     const move = new THREE.Vector3()
     for (const code of this.flyKeys) if (FLY_KEYS[code] && FLY_KEYS[code].y === 0) move.add(FLY_KEYS[code])
     if (move.lengthSq() > 0) {
@@ -799,9 +829,9 @@ export class EditorScene {
       move.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).multiplyScalar(WALK_SPEED * dt)
       this.camera.position.add(move)
     }
-    const { min, max } = this.bounds
-    const x = THREE.MathUtils.clamp(this.camera.position.x, min[0] + WALK_MARGIN, max[0] - WALK_MARGIN)
-    const z = THREE.MathUtils.clamp(this.camera.position.z, min[1] + WALK_MARGIN, max[1] - WALK_MARGIN)
+    const { min, max } = this.bounds ?? { min: [-Infinity, -Infinity], max: [Infinity, Infinity] }
+    const x = THREE.MathUtils.clamp(this.camera.position.x, min[0]! + WALK_MARGIN, max[0]! - WALK_MARGIN)
+    const z = THREE.MathUtils.clamp(this.camera.position.z, min[1]! + WALK_MARGIN, max[1]! - WALK_MARGIN)
     const ground = this.groundBelow(x, this.camera.position.y - EYE_HEIGHT + STEP_UP, z)
     this.camera.position.set(x, ground === null ? this.camera.position.y : ground + EYE_HEIGHT, z)
   }

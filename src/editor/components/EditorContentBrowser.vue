@@ -29,6 +29,7 @@ const props = defineProps<{
   root: string | null
   colors: Record<string, string>
   usedIn: (folder: string) => number
+  terrainPath: string | null
   armedId: string | null
   collapsed: boolean
 }>()
@@ -101,7 +102,7 @@ const nameError = computed(() => {
 const removal = computed(() => {
   const open = dialog.value
   if (open?.kind !== 'remove') return null
-  return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, used: props.usedIn(open.path) }
+  return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
 })
 
 function isDisk(path: string): boolean {
@@ -266,6 +267,7 @@ function dropOn(folder: string): void {
     <EditorDialog v-if="removal" :title="`Delete ${nameOf(removal.path)}?`" confirm-label="Delete for good" danger @confirm="confirmDialog" @cancel="dialog = null">
       <p class="m-0">The folder <strong class="text-fog">public/{{ removal.path }}</strong> and everything in it ({{ removal.models }} {{ removal.models === 1 ? 'model' : 'models' }}) are erased from the disk. Undo cannot bring them back.</p>
       <p v-if="removal.used" class="m-0 font-bold text-red-400">Objects of this level that use them are removed too: {{ removal.used }}.</p>
+      <p v-if="removal.terrain" class="m-0 font-bold text-red-400">The terrain of this level is in this folder: it is removed too.</p>
       <p class="m-0">Other levels that use these models will no longer open.</p>
     </EditorDialog>
     <EditorDialog v-else-if="dialog" :title="dialog.kind === 'create' ? `New folder in ${nameOf(dialog.parent)}` : `Rename ${nameOf(dialog.path)}`" :confirm-label="dialog.kind === 'create' ? 'Create' : 'Rename'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">

@@ -258,6 +258,22 @@ describe('content folders', () => {
     expect(removeContent(level, 'ed/PropsB').folderColors).toBeUndefined()
   })
 
+  it('keeps the terrain linked to its file, and drops it with its folder', () => {
+    const level = { ...start(), terrain: { kind: 'gltf' as const, path: 'ed/Maps/island.glb' } }
+    expect(moveContent(level, 'ed/Maps', 'ed/Worlds').terrain).toEqual({ kind: 'gltf', path: 'ed/Worlds/island.glb' })
+    expect(removeContent(level, 'ed/Maps').terrain).toBeNull()
+    expect(removeContent(level, 'ed/Props').terrain).toEqual(level.terrain)
+    expect('terrain' in moveContent(start(), 'ed/Props', 'ed/Town')).toBe(false)
+  })
+
+  it('accepts a level without terrain, with none or with a valid one, and refuses the rest', () => {
+    const heightmap = { kind: 'heightmap', path: 'ed/Maps/h.png', size: [100, 50], height: 20 }
+    for (const terrain of [undefined, null, { kind: 'gltf', path: 'a.glb' }, heightmap]) expect(validateLevel({ ...emptyLevel(), terrain }, catalog)).toEqual([])
+    for (const terrain of ['a.glb', { kind: 'obj', path: 'a' }, { kind: 'gltf' }, { ...heightmap, size: [100] }, { ...heightmap, size: [0, 50] }, { ...heightmap, height: 0 }, { ...heightmap, height: NaN }]) {
+      expect(validateLevel({ ...emptyLevel(), terrain }, catalog)).toHaveLength(1)
+    }
+  })
+
   it('checks folder colours', () => {
     expect(validateLevel({ ...emptyLevel(), folderColors: { a: 'red' } }, catalog)).toEqual(['Folder "a" must have a #rrggbb color'])
     expect(setFolderColor(setFolderColor(emptyLevel(), 'a', '#ffffff'), 'a', null).folderColors).toBeUndefined()
