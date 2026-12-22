@@ -10,6 +10,7 @@ import { findType, isLight, isShape } from '../core/level.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
 import { createPlacementGhost, DEFAULT_GHOST_COLOR } from './placementGhost.js'
 import { createShape, shapeGeometry } from './shapes.js'
+import { spotRays } from './spotRays.js'
 
 export interface PlacementRequest {
   typeId: string
@@ -43,6 +44,7 @@ const GHOST_LIFT = 0.5
 const EYE_HEIGHT = 1.6
 const WALK_SPEED = 3.2
 const BLANK_AREA: Bounds = { min: [-30, -30], max: [30, 30] }
+const DIMMED_LIGHTING = 0.2
 const WALK_MARGIN = 0.25
 const MIN_SCALE = 0.05
 const STEP_UP = 0.6
@@ -67,9 +69,13 @@ export function isTypingTarget(event: Event): boolean {
   return !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
 }
 
+const LIGHT_HELPER = 'LightHelper'
+const SPOT_RAYS = 'SpotRays'
+const SPOT_PENUMBRA = 0.35
+
 function lightHelper(color: string): THREE.Mesh {
   const helper = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 8), new THREE.MeshBasicMaterial({ color }))
-  helper.name = 'LightHelper'
+  helper.name = LIGHT_HELPER
   helper.userData.ownGeometry = true
   return helper
 }
@@ -82,15 +88,27 @@ function createLight(object: LevelObject): THREE.Group {
   if (object.type === 'light_point') group.add(new THREE.PointLight(color, intensity, range, 2))
   else {
     const pitch = THREE.MathUtils.degToRad(Number(object.properties.pitch))
+    const angle = THREE.MathUtils.degToRad(Number(object.properties.angle))
     const aimed = object.type === 'light_sun'
       ? new THREE.DirectionalLight(color, intensity)
-      : new THREE.SpotLight(color, intensity, range, THREE.MathUtils.degToRad(Number(object.properties.angle)), 0.35, 2)
+      : new THREE.SpotLight(color, intensity, range, angle, SPOT_PENUMBRA, 2)
     aimed.position.set(0, 0, 0)
     aimed.target.position.set(0, -Math.sin(pitch), -Math.cos(pitch))
     group.add(aimed, aimed.target)
+    if (object.type === 'light_spot') {
+      const rays = spotRays(angle, angle * (1 - SPOT_PENUMBRA), range)
+      rays.name = SPOT_RAYS
+      rays.rotation.x = -pitch
+      rays.visible = false
+      group.add(rays)
+    }
   }
   group.add(lightHelper(color))
   return group
+}
+
+function boxOf(object: THREE.Object3D): THREE.Box3 {
+  return new THREE.Box3().setFromObject(object.getObjectByName(LIGHT_HELPER) ?? object)
 }
 
 function snapTo(value: number, step: number): number {
@@ -109,6 +127,7 @@ function place(target: THREE.Object3D, object: LevelObject): void {
   target.position.fromArray(object.position)
   target.rotation.set(object.rotation[0], object.rotation[1], object.rotation[2], 'YXZ')
   target.scale.fromArray(object.scale)
+  target.getObjectByName(SPOT_RAYS)?.scale.setScalar(1 / Math.cbrt(Math.abs(object.scale[0] * object.scale[1] * object.scale[2])))
 }
 
 function paint(model: THREE.Object3D, colors: Record<string, string>): void {
@@ -143,7 +162,7 @@ export function materialSlotsOf(object: THREE.Object3D): string[] {
 function releaseObject(object: THREE.Object3D): void {
   object.removeFromParent()
   object.traverse((node) => {
-    if (node instanceof THREE.Mesh) {
+    if (node instanceof THREE.Mesh || node instanceof THREE.LineSegments) {
       if (node.userData.ownGeometry) node.geometry.dispose()
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) if (material.userData.ownMaterial || node.userData.ownGeometry) material.dispose()
     }
@@ -186,6 +205,8 @@ export class EditorScene {
   private grid: THREE.GridHelper | null = null
   private mapToken = 0
   private terrainHidden = false
+  private readonly defaultSky = new THREE.HemisphereLight(0xe8f0ff, 0x6d665c)
+  private readonly defaultSun = new THREE.DirectionalLight(0xfff1dc)
   private framedArea = ''
   private readonly gizmo: TransformControls
   private readonly selectionBounds = new THREE.Box3()
@@ -230,17 +251,15 @@ export class EditorScene {
     this.controls.maxPolarAngle = Math.PI / 2 - 0.02
 
     this.scene.background = new THREE.Color(SKY_COLOR)
-    this.scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x6d665c, 1.2))
-    const sun = new THREE.DirectionalLight(0xfff1dc, 1.4)
-    sun.position.set(6, 12, 8)
-    this.scene.add(sun)
+    this.defaultSun.position.set(6, 12, 8)
+    this.scene.add(this.defaultSky, this.defaultSun)
     const pmrem = new THREE.PMREMGenerator(this.renderer)
     const room = new RoomEnvironment()
     this.envMap = pmrem.fromScene(room, 0.04).texture
     room.dispose()
     pmrem.dispose()
     this.scene.environment = this.envMap
-    this.scene.environmentIntensity = 0.45
+    this.updateDefaultLighting()
 
     this.propsRoot.name = 'LevelObjects'
     this.ghost.root.visible = false
@@ -337,6 +356,7 @@ export class EditorScene {
       if (entry.object) releaseObject(entry.object)
       this.placed.delete(id)
     }
+    this.updateDefaultLighting()
     for (const object of objects) {
       const sig = signature(object)
       const entry = this.placed.get(object.id)
@@ -388,6 +408,7 @@ export class EditorScene {
     object.visible = !this.hiddenIds.has(level.id)
     entry.object = object
     this.propsRoot.add(object)
+    this.updateDefaultLighting()
     if (!isLight(level.type)) this.onMaterials(level.id, materialSlotsOf(object))
     if (this.selectedIds.includes(level.id)) this.attachSelection()
   }
@@ -395,6 +416,22 @@ export class EditorScene {
   setHidden(ids: readonly string[]): void {
     this.hiddenIds = new Set(ids)
     for (const [id, { object }] of this.placed) if (object) object.visible = !this.hiddenIds.has(id)
+    this.updateDefaultLighting()
+  }
+
+  private updateDefaultLighting(): void {
+    const isLit = [...this.placed.values()].some(({ object }) => object?.visible && object.userData.light)
+    const share = isLit ? DIMMED_LIGHTING : 1
+    this.defaultSky.intensity = 1.2 * share
+    this.defaultSun.intensity = isLit ? 0 : 1.4
+    this.scene.environmentIntensity = 0.45 * share
+  }
+
+  private showSpotRays(ids: readonly string[]): void {
+    for (const [id, { object }] of this.placed) {
+      const rays = object?.getObjectByName(SPOT_RAYS)
+      if (rays) rays.visible = ids.includes(id)
+    }
   }
 
   select(ids: readonly string[]): void {
@@ -437,13 +474,14 @@ export class EditorScene {
   private updateSelectionBox(): void {
     const selected = this.selectedObjects()
     this.selectionBounds.makeEmpty()
-    for (const { object } of selected) this.selectionBounds.expandByObject(object)
+    for (const { object } of selected) this.selectionBounds.union(boxOf(object))
     this.selectionBox.visible = selected.length > 0
   }
 
   private attachSelection(): void {
     if (this.walking) return
     this.updateSelectionBox()
+    this.showSpotRays(this.selectedIds)
     const selected = this.selectedObjects()
     if (selected.length === 1 && this.gizmoMode !== 'select') this.gizmo.attach(selected[0]!.object)
     else if (selected.length > 1 && this.gizmoMode !== 'select' && this.gizmoMode !== 'scale') {
@@ -691,7 +729,7 @@ export class EditorScene {
     const inside: string[] = []
     for (const [id, { object }] of this.placed) {
       if (!object?.visible) continue
-      const box = new THREE.Box3().setFromObject(object)
+      const box = boxOf(object)
       if (box.isEmpty()) continue
       box.getCenter(center).project(this.camera)
       const x = canvas.left + ((center.x + 1) / 2) * canvas.width
@@ -781,6 +819,7 @@ export class EditorScene {
     this.controls.enabled = false
     this.gizmo.detach()
     this.selectionBox.visible = false
+    this.showSpotRays([])
     this.camera.position.set(start.x, start.y + EYE_HEIGHT, start.z)
     this.camera.rotation.set(0, 0, 0, 'YXZ')
     try {

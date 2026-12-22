@@ -65,7 +65,7 @@ const selectedId = computed<string | null>({
 })
 const gizmoMode = ref<GizmoMode>('translate')
 const gizmoAxis = ref<GizmoAxis | null>(null)
-const NEXT_AXIS: Record<GizmoAxis, GizmoAxis> = { y: 'x', x: 'z', z: 'y' }
+const NEXT_AXIS: Record<GizmoAxis, GizmoAxis | null> = { x: 'y', y: 'z', z: null }
 const quickAdd = ref<{ x: number; y: number; point: Vec3 | null } | null>(null)
 const listing = shallowRef<ContentListing | null>(null)
 const knownTypes = new Map<string, ObjectType>()
@@ -559,8 +559,13 @@ function chooseTool(mode: GizmoMode): void {
   gizmoAxis.value = mode === 'rotate' ? 'y' : null
 }
 
+function dropFocus(event: PointerEvent): void {
+  const root = (event.currentTarget as HTMLElement).getRootNode() as Document | ShadowRoot
+  ;(root.activeElement as HTMLElement | null)?.blur()
+}
+
 function nextAxis(): void {
-  if (gizmoMode.value !== 'select') gizmoAxis.value = gizmoAxis.value ? NEXT_AXIS[gizmoAxis.value] : 'y'
+  if (gizmoMode.value !== 'select') gizmoAxis.value = gizmoAxis.value ? NEXT_AXIS[gizmoAxis.value] : 'x'
 }
 
 function toggleQuickAdd(event: MouseEvent): void {
@@ -623,6 +628,16 @@ watch([editor, () => JSON.stringify(terrain.value)], ([scene]) => {
   if (scene) void showMap(scene)
 })
 
+let started = false
+
+function startOnce(): void {
+  if (started || !props.catalog || !viewportRef.value) return
+  started = true
+  void Promise.resolve().then(() => {
+    if (props.catalog && viewportRef.value) return start(props.catalog)
+  })
+}
+
 async function start(catalog: Catalog): Promise<void> {
   try {
     validateCatalog(catalog)
@@ -660,9 +675,7 @@ async function start(catalog: Catalog): Promise<void> {
 
 watch(
   () => props.catalog,
-  (catalog) => {
-    if (!active.value && !loadError.value && catalog && viewportRef.value) void start(catalog)
-  },
+  startOnce,
 )
 
 watch(
@@ -683,7 +696,7 @@ onMounted(() => {
   host?.attach?.({ getLevel, loadLevel })
   commitHistory()
   window.addEventListener('keydown', onKeyDown)
-  if (props.catalog) void start(props.catalog)
+  startOnce()
 })
 
 onUnmounted(() => {
@@ -723,7 +736,7 @@ onUnmounted(() => {
     </header>
     <div class="flex min-h-0 flex-1 gap-2 p-2">
       <div class="relative min-w-0 flex-1 overflow-hidden rounded-2xl">
-        <div ref="viewportRef" class="absolute inset-0" />
+        <div ref="viewportRef" class="absolute inset-0" @pointerdown.capture="dropFocus" />
         <p v-if="walking" class="le-panel-glass pointer-events-none absolute bottom-3 left-1/2 m-0 -translate-x-1/2 px-4 py-2 text-sm font-bold">
           Walking · WASD to move, mouse to look, Esc to leave
         </p>
@@ -739,7 +752,7 @@ onUnmounted(() => {
           >
             <UiIcon :name="m.icon" :size="16" />
           </button>
-          <button v-if="gizmoMode !== 'select'" type="button" class="le-btn le-btn-sm le-btn-ghost w-14 px-2" title="Active axis (Space: Y, X, Z)" @mousedown.prevent @click="nextAxis">{{ gizmoAxis?.toUpperCase() ?? 'XYZ' }}</button>
+          <button v-if="gizmoMode !== 'select'" type="button" class="le-btn le-btn-sm le-btn-ghost w-14 px-2" title="Active axis (Space: X, Y, Z, then all)" @mousedown.prevent @click="nextAxis">{{ gizmoAxis?.toUpperCase() ?? 'XYZ' }}</button>
           <button type="button" class="le-btn le-btn-sm le-btn-ghost px-2" data-menu-toggle title="Add a shape or a light (Shift + right click)" :aria-expanded="quickAdd !== null" :disabled="!active" @click="toggleQuickAdd"><UiIcon name="plus" :size="16" /> Add</button>
           <label class="ml-2 flex items-center gap-1 text-mist" title="Grid snap (m)">
             <UiIcon name="grid" :size="14" />

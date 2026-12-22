@@ -40,10 +40,6 @@ const models = {
     { name: 'Bark', geometry: new THREE.CylinderGeometry(0.15, 0.2, 1.2, 8), color: '#6b4a2b', translation: [0, 0.6, 0] },
     { name: 'Leaves', geometry: new THREE.ConeGeometry(0.9, 2.2, 10), color: '#2f7a3b', translation: [0, 2.2, 0] },
   ],
-  lamp: [
-    { name: 'Pole', geometry: new THREE.CylinderGeometry(0.06, 0.08, 2.6, 8), color: '#3a3f48', translation: [0, 1.3, 0] },
-    { name: 'Glass', geometry: new THREE.SphereGeometry(0.25, 12, 8), color: '#ffe28a', translation: [0, 2.75, 0] },
-  ],
 }
 for (const [name, parts] of Object.entries(models)) writeFileSync(new URL(`models/${name}.gltf`, out), gltf(parts))
 

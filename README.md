@@ -127,6 +127,10 @@ The editor adds its own types, so their ids are reserved:
   intensity. Point and spot lights have a range, the spot a cone, and the spot and the sun an aim angle in degrees. A
   level holds at most 8 lights.
 
+The editor has its own soft lighting. It dims as soon as the level has a visible light, so you see what your lights do;
+hide them in the outliner to get it back. Select a spot light to see its cone: the outer rays mark its edge, the inner
+ones the area at full strength, and their length is the range.
+
 Warmth tints the colour: 6500 K leaves it as it is, lower is warmer, higher is colder. To get the same light in your
 game, use `lightColor(color, warmth)` from `level-editor-kit/core`.
 
@@ -246,7 +250,7 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 | Ctrl/Cmd + drag | Box select (with Shift: add) |
 | Alt + click | Select one member of a group |
 | Q / W / E / R | Select / Move / Rotate / Scale |
-| Space | Change the axis of the tool: Y, X, Z, then Y again. Press the tool key again for all axes (Y for Rotate) |
+| Space | Change the axis of the tool: X, Y, Z, all three, then X again |
 | Shift + right click, Add button | Add a shape or a light (Firefox keeps Shift + right click for its own menu: use the button) |
 | F, double-click | Frame the selection |
 | Delete or Backspace | Delete |
@@ -262,7 +266,7 @@ gizmo drag, a fly or a test walk. Put one editor per page.
 
 ```bash
 npm install
-npm run dev        # example page: heightmap + 3 models, saved in localStorage
+npm run dev        # example page: heightmap + 2 models, saved in localStorage
 npm test           # core unit tests
 npm run typecheck
 npm run build      # dist/

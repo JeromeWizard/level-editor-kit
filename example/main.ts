@@ -7,11 +7,6 @@ const catalog: Catalog = {
       { key: 'breakable', type: 'boolean', default: true },
     ] },
     { id: 'tree', label: 'Pine tree', category: 'Nature', model: '/models/tree.gltf' },
-    { id: 'lamp', label: 'Street lamp', category: 'Lights', model: '/models/lamp.gltf', properties: [
-      { key: 'color', type: 'color', default: '#ffe28a' },
-      { key: 'intensity', type: 'number', default: 2, min: 0, max: 10, step: 0.5 },
-      { key: 'label', type: 'text', default: '' },
-    ] },
   ],
 }
 
