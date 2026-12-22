@@ -5,12 +5,14 @@ import UiIcon from '../ui/UiIcon.vue'
 import { TYPE_ICONS, type UiIconName } from '../ui/icons'
 import EditorDialog from './EditorDialog.vue'
 import EditorMenu from './EditorMenu.vue'
+import EditorThumbnail from './EditorThumbnail.vue'
 
 export interface ContentEntry {
   id: string
   folder: string
   label: string
   preview: string | null
+  model: string
 }
 
 const FOLDER_COLORS = [
@@ -274,6 +276,7 @@ function dropOn(folder: string): void {
           @dragend="endDrag"
         >
           <img v-if="entry.preview" :src="entry.preview" alt="" draggable="false" class="aspect-square w-full rounded-lg bg-ink-800 object-contain" loading="lazy" />
+          <EditorThumbnail v-else-if="entry.model" :key="entry.model" :model="entry.model" />
           <span v-else class="flex aspect-square w-full items-center justify-center rounded-lg bg-ink-800 text-mist"><UiIcon :name="iconOf(entry)" :size="32" /></span>
           <span class="w-full truncate">{{ entry.label }}</span>
         </button>

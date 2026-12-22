@@ -99,7 +99,7 @@ const catalog: Catalog = {
       label: 'Street lamp',
       category: 'Lights',             // content browser folder
       model: '/models/lamp.glb',      // .glb or .gltf
-      thumbnail: '/thumbs/lamp.png',  // optional, an icon otherwise
+      thumbnail: '/thumbs/lamp.png',  // optional, a picture of the model otherwise
       group: 'Street',                // optional, sub-folder inside the category
       properties: [
         { key: 'color', type: 'color', default: '#ffe28a' },

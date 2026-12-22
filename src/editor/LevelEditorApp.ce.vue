@@ -168,6 +168,7 @@ const entries = computed<ContentEntry[]>(() =>
     folder: type.group && type.group !== type.category ? `${type.category}/${type.group}` : type.category,
     label: type.label,
     preview: type.thumbnail ?? null,
+    model: type.model,
   })),
 )
 
