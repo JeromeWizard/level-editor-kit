@@ -2,9 +2,11 @@
 import { computed, markRaw, onMounted, onUnmounted, provide, ref, shallowRef, useHost, watch } from 'vue'
 import EditorContentBrowser, { type ContentEntry } from './components/EditorContentBrowser.vue'
 import EditorSearchSelect, { type SelectOption } from './components/EditorSearchSelect.vue'
+import EditorDialog from './components/EditorDialog.vue'
 import EditorDetails from './components/EditorDetails.vue'
 import EditorEnvironment from './components/EditorEnvironment.vue'
 import EditorKeys from './components/EditorKeys.vue'
+import EditorLevelDialog from './components/EditorLevelDialog.vue'
 import EditorMapDialog, { type HeightmapSize } from './components/EditorMapDialog.vue'
 import EditorOutliner from './components/EditorOutliner.vue'
 import EditorQuickAdd from './components/EditorQuickAdd.vue'
@@ -19,7 +21,7 @@ import { freeName, splitMap, type SplitMap } from '../three/splitMap.js'
 import type { Catalog, Level, LevelEnvironment, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
 import { ENVIRONMENT_PRESETS, setEnvironment, turnSun } from '../core/environment.js'
 import type { StorageAdapter } from '../core/storage.js'
-import { contentTypes, contentUrl, folderOf, isWithin, moveContent, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
+import { contentTypes, contentUrl, folderOf, isWithin, LEVEL_EXTENSION, levelName, moveContent, movedPath, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
 import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, setTransforms, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
 
 export interface EditorApi {
@@ -61,6 +63,10 @@ const active = shallowRef<Catalog | null>(null)
 const loadError = ref<string | null>(null)
 const sceneError = ref<string | null>(null)
 const loadBlocked = ref(false)
+const LAST_LEVEL_KEY = 'level-editor-kit.level.v1'
+const levelPath = ref<string | null>(null)
+const levelToOpen = ref<string | null>(null)
+const naming = ref<{ folder: string; isEmpty: boolean } | null>(null)
 const armedId = ref<string | null>(null)
 const level = ref<Level>(emptyLevel())
 const savedSnapshot = ref(JSON.stringify(level.value))
@@ -262,6 +268,18 @@ watch(level, () => emitEvent('level-change', { level: getLevel() }), { deep: tru
 
 const dirty = computed(() => JSON.stringify(level.value) !== savedSnapshot.value)
 
+const hasLevelFiles = computed(() => listing.value !== null && !!props.content?.readLevel && !!props.content.createLevel && !!props.content.saveLevel)
+const hasUnsavedWork = computed(() => dirty.value || (levelPath.value === null && (level.value.objects.length > 0 || !!level.value.terrain)))
+
+watch(levelPath, (path) => {
+  if (path === null) return
+  try {
+    localStorage.setItem(LAST_LEVEL_KEY, path)
+  } catch (error) {
+    console.warn('[level editor] last level not remembered', error)
+  }
+})
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -296,6 +314,7 @@ function loadLevel(value: unknown): void {
   const catalog = active.value ?? props.catalog
   if (!catalog) throw new Error('Set the catalog before loading a level')
   resetEditing(parseLevel(value, catalog))
+  levelPath.value = null
   loadBlocked.value = false
 }
 
@@ -304,24 +323,70 @@ async function loadFromStorage(storage: StorageAdapter): Promise<void> {
     const stored = await storage.load()
     if (stored !== null) loadLevel(stored)
   } catch (error) {
-    loadBlocked.value = true
-    fail(new Error(`The stored level could not be loaded, so Save is disabled until a level loads.\n${errorText(error)}`))
+    loadBlocked.value = !hasLevelFiles.value
+    fail(new Error(`The stored level could not be loaded${loadBlocked.value ? ', so Save is disabled until a level loads' : ''}.\n${errorText(error)}`))
   }
 }
 
-async function openLevel(): Promise<void> {
+async function openFromStorage(): Promise<void> {
   if (!props.storage || !confirmDiscard()) return
   await loadFromStorage(props.storage)
   if (!loadBlocked.value) status.value = null
 }
 
+async function openLevelFile(path: string): Promise<boolean> {
+  levelToOpen.value = null
+  try {
+    const stored = await props.content!.readLevel!(path)
+    editor.value?.cancelPlacing()
+    loadLevel(stored)
+    levelPath.value = path
+    status.value = null
+    return true
+  } catch (error) {
+    fail(new Error(`${levelName(path)} could not be opened.\n${errorText(error)}`))
+    return false
+  }
+}
+
+function blankLevel(): Level {
+  const { folderColors } = level.value
+  return folderColors ? { ...emptyLevel(), folderColors: { ...folderColors } } : emptyLevel()
+}
+
+async function openCreated(path: string, summary: string): Promise<void> {
+  if (hasUnsavedWork.value) levelToOpen.value = path
+  else if (!(await openLevelFile(path))) return
+  status.value = { kind: 'ok', text: summary }
+}
+
+async function nameLevel(name: string): Promise<void> {
+  const { folder, isEmpty } = naming.value!
+  naming.value = null
+  const path = `${folder}/${name}${LEVEL_EXTENSION}`
+  const sent = isEmpty ? blankLevel() : getLevel()
+  const isCreated = await changeContent((content) => content.createLevel!(path, sent))
+  if (!isCreated) return
+  if (isEmpty) return openCreated(path, `${name} created.`)
+  levelPath.value = path
+  savedSnapshot.value = JSON.stringify(sent)
+  status.value = { kind: 'ok', text: `Saved as ${name}.` }
+  emitEvent('level-save', { level: sent })
+}
+
 async function saveLevel(): Promise<void> {
+  if (hasLevelFiles.value && levelPath.value === null) {
+    naming.value = { folder: listing.value!.root, isEmpty: false }
+    return
+  }
+  const path = levelPath.value
   try {
     const sent = getLevel()
     if (active.value) parseLevel(sent, active.value)
-    await props.storage?.save(sent)
-    savedSnapshot.value = JSON.stringify(sent)
-    status.value = { kind: 'ok', text: props.storage ? 'Saved.' : 'Saved: handle the level-save event to keep it.' }
+    if (path !== null) await props.content!.saveLevel!(path, sent)
+    else await props.storage?.save(sent)
+    if (levelPath.value === path) savedSnapshot.value = JSON.stringify(sent)
+    status.value = { kind: 'ok', text: path !== null ? `Saved ${levelName(path)}.` : props.storage ? 'Saved.' : 'Saved: handle the level-save event to keep it.' }
     emitEvent('level-save', { level: sent })
   } catch (error) {
     fail(error)
@@ -423,8 +488,8 @@ async function refreshContent(beforeCheck?: () => void): Promise<void> {
   sceneError.value = missing.length ? `Missing from the content folder, this level will not open again without them: ${missing.join(', ')}` : null
 }
 
-async function changeContent(change: (content: ContentAdapter) => Promise<void>, afterwards?: () => void): Promise<void> {
-  if (!props.content || changingContent) return
+async function changeContent(change: (content: ContentAdapter) => Promise<void>, afterwards?: () => void): Promise<boolean> {
+  if (!props.content || changingContent) return false
   changingContent = true
   editor.value?.cancelPlacing()
   commitHistory()
@@ -432,8 +497,10 @@ async function changeContent(change: (content: ContentAdapter) => Promise<void>,
   try {
     await change(props.content)
     await refreshContent(afterwards)
+    return true
   } catch (error) {
     fail(error)
+    return false
   } finally {
     changingContent = false
   }
@@ -451,14 +518,39 @@ function createFolder(path: string): void {
   void changeContent((content) => content.createFolder(path))
 }
 
+async function relinkLevels(content: ContentAdapter, from: string, to: string): Promise<string[]> {
+  const broken: string[] = []
+  for (const oldPath of hasLevelFiles.value ? (listing.value!.levels ?? []) : []) {
+    const path = movedPath(oldPath, from, to)
+    try {
+      const stored = (await content.readLevel!(path)) as Level
+      const moved = moveContent(stored, from, to)
+      if (JSON.stringify(moved) !== JSON.stringify(stored)) await content.saveLevel!(path, moved)
+    } catch (error) {
+      console.warn(`[level editor] ${path} was not updated`, error)
+      broken.push(levelName(path))
+    }
+  }
+  return broken
+}
+
 function moveInContent(from: string, to: string): void {
-  const linked = usedIn(from) > 0 || holdsTerrain(from)
+  const linked = levelPath.value === null && (usedIn(from) > 0 || holdsTerrain(from))
+  let broken: string[] = []
   void changeContent(
-    (content) => content.move(from, to),
+    async (content) => {
+      await content.move(from, to)
+      broken = await relinkLevels(content, from, to)
+    },
     () => {
+      if (levelPath.value !== null) {
+        savedSnapshot.value = JSON.stringify(moveContent(JSON.parse(savedSnapshot.value) as Level, from, to))
+        levelPath.value = movedPath(levelPath.value, from, to)
+      }
       rewriteHistory((state) => moveContent(state, from, to))
       level.value = moveContent(level.value, from, to)
       if (linked) status.value = { kind: 'ok', text: `Moved to ${to}. Save the level to keep its links.` }
+      if (broken.length) status.value = { kind: 'error', text: `Moved to ${to}, but these levels could not be updated and still use the old path: ${broken.join(', ')}.` }
     },
   )
 }
@@ -470,6 +562,7 @@ function removeFolder(path: string): void {
     () => {
       rewriteHistory((state) => removeContent(state, path))
       level.value = removeContent(level.value, path)
+      if (levelPath.value !== null && isWithin(levelPath.value, path)) levelPath.value = null
       selectedIds.value = selectedIds.value.filter((id) => level.value.objects.some((p) => p.id === id))
       status.value = { kind: 'ok', text: `Deleted ${nameOf(path)}.${used ? ` Objects removed from the level: ${used}. Save it.` : ''}` }
     },
@@ -499,7 +592,7 @@ async function readMap(file: File, heightmap: HeightmapSize | null): Promise<Ret
   }
 }
 
-async function addMapFolder(content: ContentAdapter, fileName: string, map: SplitMap): Promise<string> {
+async function addMapFolder(content: ContentAdapter, fileName: string, map: SplitMap): Promise<{ path: string; summary: string }> {
   const { root, folders } = await content.list()
   const taken = new Set(folders.filter((path) => folderOf(path) === root).map((path) => nameOf(path).toLowerCase()))
   const folder = `${root}/${freeName(fileName.replace(/\.(glb|gltf)$/i, ''), taken)}`
@@ -510,51 +603,51 @@ async function addMapFolder(content: ContentAdapter, fileName: string, map: Spli
       status.value = { kind: 'ok', text: `Separating ${fileName}: ${index + 1} of ${files.length} files…` }
       await content.addModel!(`${folder}/${name}.glb`, new Blob([file]))
     }
+    const path = `${folder}/${nameOf(folder)}${LEVEL_EXTENSION}`
+    const { level: created, summary } = levelOfMap(folder, map)
+    await content.createLevel!(path, created)
+    return { path, summary }
   } catch (error) {
     await content.removeFolder(folder)
     throw error
   }
-  return folder
 }
 
-function placeMap(folder: string, map: SplitMap): void {
-  let next: Level = { ...level.value, terrain: { kind: 'gltf', path: `${folder}/${map.terrain.name}.glb`, bounds: map.bounds } }
+function levelOfMap(folder: string, map: SplitMap): { level: Level; summary: string } {
+  const catalog: Catalog = { types: contentTypes({ base: '/', models: map.pieces.map(({ name }) => `${folder}/${name}.glb`) }) }
+  let next: Level = { ...blankLevel(), terrain: { kind: 'gltf', path: `${folder}/${map.terrain.name}.glb`, bounds: map.bounds } }
   const transforms: Record<string, Transform> = {}
   for (const { name, placements } of map.pieces) {
     for (const transform of placements) {
-      const added = addObject(next, active.value!, `${folder}/${name}.glb`, transform.position)
+      const added = addObject(next, catalog, `${folder}/${name}.glb`, transform.position)
       next = added.level
       transforms[added.id] = transform
     }
   }
-  level.value = setTransforms(next, transforms)
   const skipped = map.withoutShape ? ` Left out, without a shape (lights, cameras, empties): ${map.withoutShape}.` : ''
-  status.value = { kind: 'ok', text: `${nameOf(folder)} loaded: ${Object.keys(transforms).length} objects, and ${map.terrain.name} as the terrain.${skipped} Save the level to keep it.` }
+  return { level: setTransforms(next, transforms), summary: `Level ${nameOf(folder)} created: ${Object.keys(transforms).length} objects, and ${map.terrain.name} as the terrain.${skipped}` }
 }
 
-function loadMap(file: File, heightmap: HeightmapSize | null): void {
+async function addWholeMap(content: ContentAdapter, file: File, heightmap: HeightmapSize | null, reason: string): Promise<{ path: string; summary: string }> {
+  const mapPath = await content.addMap!(file)
+  const folder = folderOf(mapPath)
+  const taken = new Set(((await content.list()).levels ?? []).filter((path) => folderOf(path) === folder).map((path) => levelName(path).toLowerCase()))
+  const name = freeName(file.name.replace(/\.[^.]+$/, ''), taken)
+  const path = `${folder}/${name}${LEVEL_EXTENSION}`
+  await content.createLevel!(path, { ...blankLevel(), terrain: heightmap ? { kind: 'heightmap', path: mapPath, ...heightmap } : { kind: 'gltf', path: mapPath } })
+  return { path, summary: `Level ${name} created.${reason}` }
+}
+
+async function loadMap(file: File, heightmap: HeightmapSize | null): Promise<void> {
   loadingMap.value = false
-  let afterwards = (): void => {}
-  void changeContent(
-    async (content) => {
-      const map = await readMap(file, heightmap)
-      if (map && 'pieces' in map && content.addModel) {
-        const folder = await addMapFolder(content, file.name, map)
-        afterwards = () => placeMap(folder, map)
-        return
-      }
-      const path = await content.addMap!(file)
-      const reason = map && 'keptWhole' in map ? ` It stays in one piece: ${map.keptWhole}.` : ''
-      afterwards = () => {
-        level.value = { ...level.value, terrain: heightmap ? { kind: 'heightmap', path, ...heightmap } : { kind: 'gltf', path } }
-        status.value = { kind: 'ok', text: `Map loaded from ${path}.${reason} Save the level to keep it.` }
-      }
-    },
-    () => {
-      terrainHidden.value = false
-      afterwards()
-    },
-  )
+  let created: { path: string; summary: string } | null = null
+  await changeContent(async (content) => {
+    const map = await readMap(file, heightmap)
+    if (map && 'pieces' in map && content.addModel) created = await addMapFolder(content, file.name, map)
+    else created = await addWholeMap(content, file, heightmap, map && 'keptWhole' in map ? ` The map stays in one piece: ${map.keptWhole}.` : '')
+  })
+  const { path, summary } = (created ?? {}) as { path?: string; summary?: string }
+  if (path && summary) await openCreated(path, summary)
 }
 
 function removeTerrain(): void {
@@ -805,7 +898,9 @@ async function start(catalog: Catalog): Promise<void> {
       if (!changingContent) void refreshContent().catch(fail)
     })
   }
-  if (props.storage && props.storage.autoLoad !== false) await loadFromStorage(props.storage)
+  const last = hasLevelFiles.value ? localStorage.getItem(LAST_LEVEL_KEY) : null
+  if (last !== null && listing.value!.levels?.includes(last)) await openLevelFile(last)
+  else if (props.storage && props.storage.autoLoad !== false) await loadFromStorage(props.storage)
 }
 
 watch(
@@ -853,11 +948,11 @@ onUnmounted(() => {
   <div class="flex h-full min-h-[680px] w-full min-w-[900px] flex-col text-fog">
     <header class="le-panel-flat m-2 mb-0 flex flex-wrap items-center gap-3 px-4 py-2">
       <h1 class="le-display m-0 text-xl text-sun">Editor</h1>
-      <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !content?.addMap" :title="content?.addMap ? 'Load your own terrain' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
+      <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!hasLevelFiles || !content?.addMap" :title="content?.addMap ? 'Make a level from your own map' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
       <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active" :aria-expanded="environmentOpen" title="Sky, sun, clouds and fog of the level" @click="environmentOpen = !environmentOpen"><UiIcon name="sun" :size="14" /> Environment</button>
       <div class="ml-auto flex flex-wrap items-center gap-1">
-        <button type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
-        <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !storage" @click="openLevel">Open…</button>
+        <button v-if="active && !hasLevelFiles" type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
+        <button v-if="active && !hasLevelFiles" type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!storage" @click="openFromStorage">Open…</button>
         <button type="button" class="le-btn le-btn-sm le-btn-sun" :disabled="!active || loadBlocked" @click="saveLevel">
           Save<span v-if="dirty"> •</span>
         </button>
@@ -949,6 +1044,9 @@ onUnmounted(() => {
       :style="collapsed.browser ? undefined : { height: `${panels.browser}px` }"
       :collapsed="collapsed.browser"
       :entries="entries"
+      :levels="listing?.levels ?? []"
+      :open-level="levelPath"
+      :can-create-levels="hasLevelFiles"
       :disk-folders="listing?.folders ?? []"
       :root="listing?.root ?? null"
       :colors="level.folderColors ?? {}"
@@ -962,11 +1060,18 @@ onUnmounted(() => {
       @drag="dragType"
       @resize-tiles="resizeTiles"
       @create="createFolder"
+      @create-level="naming = { folder: $event, isEmpty: true }"
+      @open-level="levelToOpen = $event"
       @move="moveInContent"
       @remove="removeFolder"
       @color="colorFolder"
     />
     <EditorMapDialog v-if="loadingMap" :can-reset="level.terrain !== undefined && !!map" @load="loadMap" @reset="useProjectMap" @cancel="loadingMap = false" />
+    <EditorLevelDialog v-if="naming" :title="naming.isEmpty ? 'New level' : 'Save the level'" :confirm-label="naming.isEmpty ? 'Create' : 'Save'" :folder="naming.folder" :levels="listing?.levels ?? []" @confirm="nameLevel" @cancel="naming = null" />
+    <EditorDialog v-if="levelToOpen" :title="`Open ${levelName(levelToOpen)}?`" confirm-label="Open" :danger="hasUnsavedWork" @confirm="openLevelFile(levelToOpen)" @cancel="levelToOpen = null">
+      <p class="m-0">Are you sure you want to change level? {{ levelPath ? `${levelName(levelPath)} is open.` : '' }}</p>
+      <p v-if="hasUnsavedWork" class="m-0 font-bold text-red-400">The unsaved changes of the current level will be lost. Cancel and press Save to keep them.</p>
+    </EditorDialog>
     <EditorKeys v-if="keysOpen" @close="keysOpen = false" />
     <EditorQuickAdd v-if="quickAdd" :key="`${quickAdd.x}:${quickAdd.y}`" :x="quickAdd.x" :y="quickAdd.y" :light-count="lightCount" @pick="pickQuickAdd" @close="quickAdd = null" />
   </div>

@@ -3,6 +3,7 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 
 const MODEL = /\.(glb|gltf)$/i
 const MAP = /\.(glb|gltf|png|jpe?g|webp)$/i
+const LEVEL = /[^/]\.level\.json$/
 const MAPS_FOLDER = 'Maps'
 const FORBIDDEN = /[\\<>:"|?*\u0000-\u001f]/
 
@@ -42,6 +43,7 @@ export function openContent(directory) {
   function list() {
     const folders = []
     const models = []
+    const levels = []
     const versions = {}
     const visit = (directoryPath, path) => {
       folders.push(path)
@@ -53,11 +55,11 @@ export function openContent(directory) {
           const model = `${path}/${entry.name}`
           models.push(model)
           versions[model] = statSync(join(directoryPath, entry.name)).mtimeMs
-        }
+        } else if (entry.isFile() && LEVEL.test(entry.name)) levels.push(`${path}/${entry.name}`)
       }
     }
     visit(root, name)
-    return { root: name, folders, models, versions }
+    return { root: name, folders, models, levels, versions }
   }
 
   function create(path) {
@@ -111,11 +113,33 @@ export function openContent(directory) {
     return path
   }
 
+  function locateLevel(path) {
+    const target = locateChild(path)
+    if (!LEVEL.test(path)) throw new Error('A level is a .level.json file')
+    return target
+  }
+
+  function readLevel(path) {
+    const file = locateLevel(path)
+    if (!existsSync(file)) throw new Error(`"${path}" does not exist`)
+    return JSON.parse(readFileSync(file, 'utf8'))
+  }
+
+  function saveLevel(path, bytes, isNew = false) {
+    const target = locateLevel(path)
+    if (isNew && existsSync(target)) throw new Error(`"${path}" already exists`)
+    JSON.parse(bytes.toString('utf8'))
+    const draft = join(dirname(target), `.${basename(target)}.tmp`)
+    writeFileSync(draft, bytes)
+    renameSync(draft, target)
+    return path
+  }
+
   function removeFolder(path) {
     const target = locateChild(path)
     if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`"${path}" is not a folder`)
     rmSync(target, { recursive: true })
   }
 
-  return { root, name, list, create, move, addMap, addModel, removeFolder }
+  return { root, name, list, create, move, addMap, addModel, readLevel, saveLevel, removeFolder }
 }

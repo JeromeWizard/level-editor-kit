@@ -5,6 +5,7 @@ export interface ContentListing {
   base: string
   folders: string[]
   models: string[]
+  levels?: string[]
   versions?: Record<string, number>
 }
 
@@ -15,8 +16,13 @@ export interface ContentAdapter {
   removeFolder(path: string): Promise<void>
   addMap?(file: File): Promise<string>
   addModel?(path: string, file: Blob): Promise<void>
+  readLevel?(path: string): Promise<unknown>
+  createLevel?(path: string, level: Level): Promise<void>
+  saveLevel?(path: string, level: Level): Promise<void>
   watch?(onChange: () => void): () => void
 }
+
+export const LEVEL_EXTENSION = '.level.json'
 
 const ENDPOINT = '/__level-editor'
 
@@ -33,6 +39,7 @@ export function projectContent(): ContentAdapter {
   const send = async (body: Record<string, string>): Promise<void> => {
     await call('content', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   }
+  const levelFile = (level: Level): Blob => new Blob([JSON.stringify(level, null, 2)])
   const upload = (route: string, body: Blob): Promise<{ path: string }> => call(route, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body })
   return {
     list: () => call<ContentListing>('content'),
@@ -44,6 +51,13 @@ export function projectContent(): ContentAdapter {
     },
     async addModel(path, file) {
       await upload(`models?path=${encodeURIComponent(path)}`, file)
+    },
+    readLevel: (path) => call<unknown>(`levels?path=${encodeURIComponent(path)}`),
+    async createLevel(path, level) {
+      await upload(`levels?new=1&path=${encodeURIComponent(path)}`, levelFile(level))
+    },
+    async saveLevel(path, level) {
+      await upload(`levels?path=${encodeURIComponent(path)}`, levelFile(level))
     },
     watch(onChange) {
       const source = new EventSource(`${ENDPOINT}/events`)
@@ -59,6 +73,10 @@ export function folderOf(path: string): string {
 
 export function nameOf(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1)
+}
+
+export function levelName(path: string): string {
+  return nameOf(path).slice(0, -LEVEL_EXTENSION.length)
 }
 
 export function isWithin(path: string, folder: string): boolean {

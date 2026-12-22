@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { folderOf, isWithin, movedPath, nameOf } from '../../core/content.js'
+import { folderOf, isWithin, levelName, movedPath, nameOf } from '../../core/content.js'
+import { nameProblem } from '../names'
 import UiIcon from '../ui/UiIcon.vue'
 import { TYPE_ICONS, type UiIconName } from '../ui/icons'
 import EditorDialog from './EditorDialog.vue'
@@ -27,6 +28,9 @@ const FOLDER_COLORS = [
 
 const props = defineProps<{
   entries: ContentEntry[]
+  levels: string[]
+  openLevel: string | null
+  canCreateLevels: boolean
   diskFolders: string[]
   root: string | null
   colors: Record<string, string>
@@ -44,6 +48,8 @@ const emit = defineEmits<{
   resizeTiles: [size: number]
   toggle: []
   create: [path: string]
+  createLevel: [folder: string]
+  openLevel: [path: string]
   move: [from: string, to: string]
   remove: [path: string]
   color: [path: string, hex: string | null]
@@ -80,7 +86,7 @@ const rows = computed(() =>
       path,
       depth: path.split('/').length - 1,
       hasChildren: folders.value.some((f) => folderOf(f) === path),
-      count: props.entries.filter((e) => isWithin(e.folder, path)).length,
+      count: props.entries.filter((e) => isWithin(e.folder, path)).length + props.levels.filter((l) => isWithin(l, path)).length,
     })),
 )
 
@@ -99,10 +105,14 @@ const visible = computed(() =>
   props.entries.filter((e) => (query.value ? isWithin(e.folder, current.value!) && e.label.toLowerCase().includes(query.value) : e.folder === current.value)),
 )
 
+const visibleLevels = computed(() =>
+  props.levels.filter((path) => (query.value ? isWithin(path, current.value!) && levelName(path).toLowerCase().includes(query.value) : folderOf(path) === current.value)),
+)
+
 const nameError = computed(() => {
   const name = draftName.value.trim()
-  if (!name) return 'Give the folder a name.'
-  if (/[\\/<>:"|?*]/.test(name) || name.startsWith('.')) return 'A name cannot start with a dot or contain \\ / < > : " | ? *'
+  const problem = nameProblem(name)
+  if (problem) return problem
   const open = dialog.value
   if (!open || open.kind === 'remove') return null
   const path = `${open.kind === 'create' ? open.parent : folderOf(open.path)}/${name}`
@@ -113,7 +123,7 @@ const nameError = computed(() => {
 const removal = computed(() => {
   const open = dialog.value
   if (open?.kind !== 'remove') return null
-  return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
+  return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, levels: props.levels.filter((l) => isWithin(l, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
 })
 
 function isDisk(path: string): boolean {
@@ -143,6 +153,11 @@ function openMenu(event: MouseEvent, path: string): void {
   const row = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const fromKeyboard = event.clientX === 0 && event.clientY === 0
   menu.value = { x: fromKeyboard ? row.left + 24 : event.clientX, y: fromKeyboard ? row.bottom : event.clientY, path }
+}
+
+function createLevel(folder: string): void {
+  menu.value = null
+  emit('createLevel', folder)
 }
 
 function openDialog(next: Dialog): void {
@@ -258,7 +273,7 @@ function dropOn(folder: string): void {
         <input v-model="search" type="search" placeholder="Search" class="le-input py-1 text-sm" />
         <input type="range" class="w-28 shrink-0 accent-[rgb(var(--le-pool))]" :min="tileLimits[0]" :max="tileLimits[1]" :value="tileSize" title="Tile size (Ctrl/Cmd + wheel)" aria-label="Tile size" @input="emit('resizeTiles', Number(($event.target as HTMLInputElement).value))" />
       </div>
-      <p v-if="!visible.length && !visibleFolders.length && !query && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
+      <p v-if="!visible.length && !visibleFolders.length && !visibleLevels.length && !query && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
       <div class="grid min-h-0 flex-1 auto-rows-min gap-2 overflow-y-auto p-3" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${tileSize}px, 1fr))` }" @wheel="zoomTiles">
         <button
           v-for="path in visibleFolders"
@@ -277,6 +292,22 @@ function dropOn(folder: string): void {
         >
           <span class="flex aspect-square w-full items-center justify-center rounded-lg bg-ink-800 text-mist"><UiIcon name="folder" :size="40" :fill="colors[path] !== undefined" :style="{ color: colors[path] }" /></span>
           <span class="line-clamp-2 w-full [overflow-wrap:anywhere]">{{ nameOf(path) }}</span>
+        </button>
+        <button
+          v-for="path in visibleLevels"
+          :key="path"
+          type="button"
+          :title="`${levelName(path)}: double-click to open`"
+          draggable="true"
+          :aria-current="openLevel === path"
+          :class="['flex flex-col items-center gap-1 rounded-xl border-2 p-1.5 text-[11px] font-bold', openLevel === path ? 'border-mint bg-mint/10' : 'border-transparent bg-ink-950/50 hover:border-ink-500']"
+          @dblclick="emit('openLevel', path)"
+          @keydown.enter.prevent="emit('openLevel', path)"
+          @dragstart="startDrag($event, path)"
+          @dragend="endDrag"
+        >
+          <span class="flex aspect-square w-full items-center justify-center rounded-lg bg-ink-800 text-sun"><UiIcon name="level" :size="40" /></span>
+          <span class="line-clamp-2 w-full [overflow-wrap:anywhere]">{{ levelName(path) }}</span>
         </button>
         <button
           v-for="entry in visible"
@@ -299,6 +330,7 @@ function dropOn(folder: string): void {
     <EditorMenu v-if="menu" :key="`${menu.path}:${menu.x}:${menu.y}`" :x="menu.x" :y="menu.y" :label="nameOf(menu.path)" @close="menu = null">
       <template v-if="isDisk(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'create', parent: menu.path })">New folder</button>
+        <button v-if="canCreateLevels" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
         <template v-if="menu.path !== root">
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
@@ -311,7 +343,7 @@ function dropOn(folder: string): void {
       <button v-if="colors[menu.path]" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="paint(null)">No colour</button>
     </EditorMenu>
     <EditorDialog v-if="removal" :title="`Delete ${nameOf(removal.path)}?`" confirm-label="Delete for good" danger @confirm="confirmDialog" @cancel="dialog = null">
-      <p class="m-0">The folder <strong class="text-fog">public/{{ removal.path }}</strong> and everything in it ({{ removal.models }} {{ removal.models === 1 ? 'model' : 'models' }}) are erased from the disk. Undo cannot bring them back.</p>
+      <p class="m-0">The folder <strong class="text-fog">public/{{ removal.path }}</strong> and everything in it ({{ removal.models }} {{ removal.models === 1 ? 'model' : 'models' }}{{ removal.levels ? `, ${removal.levels} ${removal.levels === 1 ? 'level' : 'levels'}` : '' }}) are erased from the disk. Undo cannot bring them back.</p>
       <p v-if="removal.used" class="m-0 font-bold text-red-400">Objects of this level that use them are removed too: {{ removal.used }}.</p>
       <p v-if="removal.terrain" class="m-0 font-bold text-red-400">The terrain of this level is in this folder: it is removed too.</p>
       <p class="m-0">Other levels that use these models will no longer open.</p>
@@ -319,7 +351,7 @@ function dropOn(folder: string): void {
     <EditorDialog v-else-if="dialog" :title="dialog.kind === 'create' ? `New folder in ${nameOf(dialog.parent)}` : `Rename ${nameOf(dialog.path)}`" :confirm-label="dialog.kind === 'create' ? 'Create' : 'Rename'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">
       <input v-model="draftName" type="text" autofocus aria-label="Folder name" class="le-input py-1.5 text-sm" />
       <p v-if="draftName && nameError" class="m-0 text-red-400">{{ nameError }}</p>
-      <p v-if="dialog.kind === 'rename'" class="m-0">This renames the real folder. Other levels that use its models will no longer open.</p>
+      <p v-if="dialog.kind === 'rename'" class="m-0">This renames the real folder. The levels in Content follow.</p>
     </EditorDialog>
   </section>
 </template>

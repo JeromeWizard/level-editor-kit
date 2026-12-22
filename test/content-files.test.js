@@ -20,7 +20,7 @@ afterEach(() => rmSync(base, { recursive: true }))
 
 describe('content folder', () => {
   it('creates the root folder and lists folders and models only', () => {
-    expect(content.list()).toEqual({ root: 'level-editor', folders: ['level-editor', 'level-editor/Props'], models: ['level-editor/Props/crate.glb'], versions: { 'level-editor/Props/crate.glb': expect.any(Number) } })
+    expect(content.list()).toEqual({ root: 'level-editor', folders: ['level-editor', 'level-editor/Props'], models: ['level-editor/Props/crate.glb'], levels: [], versions: { 'level-editor/Props/crate.glb': expect.any(Number) } })
   })
 
   it('gives a replaced file a new version', () => {
@@ -77,6 +77,30 @@ describe('content folder', () => {
     expect(() => content.addModel('level-editor/Props/page.html', Buffer.from('x'))).toThrow(/\.glb/)
     expect(() => content.addModel('level-editor/../secret.glb', Buffer.from('x'))).toThrow()
     expect(() => content.addModel('level-editor/None/well.glb', Buffer.from('x'))).toThrow(/does not exist/)
+  })
+
+  it('creates, reads and saves a level', () => {
+    const path = 'level-editor/Props/farm.level.json'
+    content.saveLevel(path, Buffer.from('{"version":1}'), true)
+    expect(content.list().levels).toEqual([path])
+    expect(() => content.saveLevel(path, Buffer.from('{"version":2}'), true)).toThrow(/already exists/)
+    expect(content.readLevel(path)).toEqual({ version: 1 })
+    content.saveLevel(path, Buffer.from('{"version":3}'))
+    expect(content.readLevel(path)).toEqual({ version: 3 })
+    content.move(path, 'level-editor/farm.level.json')
+    expect(content.list().levels).toEqual(['level-editor/farm.level.json'])
+  })
+
+  it('keeps the saved level when the new content is not JSON', () => {
+    const path = 'level-editor/farm.level.json'
+    content.saveLevel(path, Buffer.from('{"version":1}'))
+    expect(() => content.saveLevel(path, Buffer.from('{"vers'))).toThrow()
+    expect(content.readLevel(path)).toEqual({ version: 1 })
+  })
+
+  it.each(['level-editor/../secret.level.json', 'level-editor/page.html', 'level-editor/.level.json', 'level-editor/None/a.level.json', null])('refuses the level path %s', (path) => {
+    expect(() => content.saveLevel(path, Buffer.from('{}'))).toThrow()
+    expect(() => content.readLevel(path)).toThrow()
   })
 
   it('refuses a gltf map that needs other files', () => {

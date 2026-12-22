@@ -76,8 +76,8 @@ The dev server creates `public/level-editor/` when it starts. In the content bro
 **These actions change the real files.** Deleting a folder erases its files from the disk, and undo cannot bring them
 back. The editor asks first and says how many models and objects go with it.
 
-A model's type id is its path, for example `level-editor/Props/crate.glb`. When you rename or move one, the open level
-follows; save it to keep the link. Other levels that use it have to be updated by hand. A `.gltf` that points to
+A model's type id is its path, for example `level-editor/Props/crate.glb`. When you rename or move one, every level in
+the content folder follows. A level kept elsewhere has to be updated by hand. A `.gltf` that points to
 separate files (`.bin`, textures) can only move together with its folder.
 
 Folder colours are saved in the level, in `folderColors`. Folders that come from the catalog can be coloured only.
@@ -203,14 +203,15 @@ editor.map = {
 
 - The **Terrain** row of the outliner hides it or deletes it. A level without terrain has a flat, unlimited ground at
   height 0. Undo brings the terrain back.
-- **Load map…** picks a `.glb`, a `.gltf` or an image to read as a heightmap. This needs `editor.content`; a custom
-  `ContentAdapter` supports it with `addMap(file)`, and `addModel(path, file)` to separate the elements.
+- **Load map…** picks a `.glb`, a `.gltf` or an image to read as a heightmap, and makes a new level from it. This needs
+  `editor.content`; a custom `ContentAdapter` supports it with `addMap(file)` and the level methods below, and
+  `addModel(path, file)` to separate the elements.
 - A 3D map is separated: Content gets a folder named after the file, with one `.glb` for each top element of the map.
-  Each one is placed where it was and listed in the outliner. The widest one becomes the terrain. Copies of the same
+  The new level is in that folder. Each element is placed where it was and listed in the outliner. The widest one becomes the terrain. Copies of the same
   mesh share one file. Names and grouping come from the author of the map. Lights, cameras and animations are left out.
 - A map stays in one piece, in `public/level-editor/Maps/`, if it holds a single element, a skeleton, more than 2000
   elements, or would weigh more than 256 MB once separated. So does a heightmap. The editor says why.
-- **Use the project map**, in the same window, goes back to `editor.map`.
+- **Use the project map in this level**, in the same window, goes back to `editor.map`.
 
 The choice is saved in the level as `terrain`: absent for the default map, `null` for none, or `{ kind, path }` (plus
 `size` and `height` for a heightmap, or `bounds` for a separated map). In your game, load the file at `contentUrl('/', terrain.path)`, from
@@ -242,8 +243,23 @@ The editor works on a JSON level document:
 Rotation is in radians, Euler order YXZ; the Details panel edits it in degrees. `name`, `terrain`, `environment`, `group`,
 `materials` and `folderColors` are present only when set.
 
-Give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
-`fileAdapter` does), and the Open… and Save buttons use it. If the stored level cannot be loaded (invalid JSON, a type
+### Levels in the content folder
+
+With `editor.content`, each level is a `.level.json` file in the content folder, and your game loads it from there.
+
+- Double-click a level to open it. The editor asks first, and warns when the current level has unsaved changes.
+- Right click on a folder, then **New level**, for an empty one. **Load map…** makes one from your map.
+- **Save** writes the file of the open level, which has a green frame. A level that has no file yet asks for a name.
+- The editor opens the last level again when it starts, in the same browser.
+
+A custom `ContentAdapter` supports this with `levels` in its listing, `readLevel(path)`, `createLevel(path, level)`,
+which must refuse an existing file, and `saveLevel(path, level)`. The storage adapter is then only read, when no level
+was opened before.
+
+### Storage adapter
+
+Without levels in the content folder, give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
+`fileAdapter` does), and the New, Open… and Save buttons use it. If the stored level cannot be loaded (invalid JSON, a type
 missing from the catalog, a network error), the editor shows the error and refuses to Save until a valid level is
 loaded, so a broken load never overwrites your data.
 

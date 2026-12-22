@@ -42,8 +42,7 @@ function confirm(): void {
         <input v-model.number="lengths[field.key]" type="number" min="0.1" step="any" class="le-input py-1 text-sm" />
       </label>
     </div>
-    <p class="m-0">A 3D model gets its own folder in Content, with one file for each of its elements. They are placed in the level as separate objects, and the widest one becomes the terrain.</p>
-    <p class="m-0">The map replaces the current terrain; the objects already in the level stay.</p>
-    <button v-if="canReset" type="button" class="le-btn le-btn-sm le-btn-ghost self-start" @click="emit('reset')">Use the project map</button>
+    <p class="m-0">A 3D model gets its own folder in Content, with one file for each of its elements. A new level places them as separate objects, and the widest one becomes the terrain.</p>
+    <button v-if="canReset" type="button" class="le-btn le-btn-sm le-btn-ghost self-start" @click="emit('reset')">Use the project map in this level</button>
   </EditorDialog>
 </template>

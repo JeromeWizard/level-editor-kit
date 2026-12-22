@@ -114,6 +114,16 @@ export default function levelEditor({ folder = 'level-editor' } = {}) {
       server.middlewares.use(`${ENDPOINT}/maps`, receiveFile((query, bytes) => content.addMap(query.get('name'), bytes)))
       server.middlewares.use(`${ENDPOINT}/models`, receiveFile((query, bytes) => content.addModel(query.get('path'), bytes)))
 
+      const receiveLevel = receiveFile((query, bytes) => content.saveLevel(query.get('path'), bytes, query.has('new')))
+      server.middlewares.use(`${ENDPOINT}/levels`, (request, response) => {
+        if (request.method !== 'GET') return receiveLevel(request, response)
+        try {
+          sendJson(response, 200, content.readLevel(new URL(request.url, 'http://localhost').searchParams.get('path')))
+        } catch (error) {
+          sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) })
+        }
+      })
+
       server.middlewares.use(`${base}${folder}`, async (request, response, next) => {
         try {
           const file = join(content.root, decodeURIComponent(request.url.split('?')[0]))
