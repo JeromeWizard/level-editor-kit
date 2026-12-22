@@ -38,10 +38,20 @@ export type LevelTerrain =
   | { kind: 'gltf'; path: string }
   | { kind: 'heightmap'; path: string; size: [number, number]; height: number }
 
+export interface LevelEnvironment {
+  time: number
+  direction: number
+  sun: number
+  clouds: number
+  fog: number
+  ambient: number
+}
+
 export interface Level {
   version: 1
   name?: string
   terrain?: LevelTerrain | null
+  environment?: LevelEnvironment
   folderColors?: Record<string, string>
   objects: LevelObject[]
 }

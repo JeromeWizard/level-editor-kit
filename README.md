@@ -10,6 +10,7 @@ A level editor in the spirit of the Unreal Engine editor, for three.js games. It
   (colour picker with recent colours and an eyedropper).
 - **Content browser**: a real folder of your project, where you create, rename, colour and delete folders, next to the
   object types you declare in code.
+- **Environment**: sky, sun, clouds and fog of the level, from presets or sliders.
 - **Add menu**: default shapes and lights, from the toolbar or with Shift + right click.
 - **Undo / redo**, duplicate, delete, groups, resizable and collapsible panels.
 
@@ -127,7 +128,7 @@ The editor adds its own types, so their ids are reserved:
   intensity. Point and spot lights have a range, the spot a cone, and the spot and the sun an aim angle in degrees. A
   level holds at most 8 lights.
 
-The editor lights an empty level as a clear day outside. A sun of your own replaces the editor's sun; with only point or
+Without an environment (see below), the editor lights an empty level as a clear day outside. A sun of your own replaces the editor's sun; with only point or
 spot lights, the scene turns to evening so you see what they do. Hide your lights in the outliner to get the day back.
 
 - The three lights cast shadows. Those of a sun are drawn up to 128 m around the view, sharper when you zoom in.
@@ -138,6 +139,39 @@ spot lights, the scene turns to evening so you see what they do. Hide your light
 
 Warmth tints the colour: 6500 K leaves it as it is, lower is warmer, higher is colder. To get the same light in your
 game, use `lightColor(color, warmth)` from `level-editor-kit/core`.
+
+### Environment
+
+The **Environment** button sets the sky of a level: pick a preset (Morning, Noon, Sunset, Night, Overcast), then adjust
+the sliders. Hold Ctrl + L and move the mouse to move the sun: left and right turn it, up and down change the time.
+**Remove from the level** goes back to the lighting of the editor.
+
+The level stores it in `environment`, absent when not set:
+
+| Key | Range | |
+|---|---|---|
+| `time` | 0 to 24 | Hour of the day. The sun is on the horizon at 6 and 18, highest at 12. The moon lights the night |
+| `direction` | 0 to 360 | Turns the path of the sun, in degrees |
+| `sun` | 0 to 2 | Strength of the sun, or of the moon. Set 0 if you place your own `light_sun` |
+| `ambient` | 0 to 2 | Strength of the light that comes from the sky |
+| `clouds` | 0 to 1 | Cloud cover. Above 0.5 it also dims the sun |
+| `fog` | 0 to 1 | 0 sees up to 1000 m, 1 up to 30 m, never further than the `far` of the camera |
+
+Show the same sky in your game. This entry does not load the editor:
+
+```ts
+import { createEnvironment } from 'level-editor-kit/environment'
+
+renderer.toneMapping = THREE.ACESFilmicToneMapping   // the sky is made for it
+const environment = level.environment && createEnvironment(scene, renderer, level.environment)
+
+// in your render loop, before renderer.render
+environment?.update(camera, deltaSeconds)
+```
+
+It needs a `WebGLRenderer`, and takes over `scene.fog` and `scene.environment`; leave `scene.background` empty.
+`environment.apply(settings)` changes it live, for a day and night cycle for example. `environment.sun` is the
+directional light: turn on its shadows and frame its shadow camera for your game. `environment.dispose()` removes it all.
 
 ### Material colours
 
@@ -196,7 +230,7 @@ The editor works on a JSON level document:
 }
 ```
 
-Rotation is in radians, Euler order YXZ; the Details panel edits it in degrees. `name`, `terrain`, `group`,
+Rotation is in radians, Euler order YXZ; the Details panel edits it in degrees. `name`, `terrain`, `environment`, `group`,
 `materials` and `folderColors` are present only when set.
 
 Give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
@@ -257,6 +291,7 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 | Q / W / E / R | Select / Move / Rotate / Scale |
 | Space | Change the axis of the tool: X, Y, Z, all three, then X again |
 | Shift + right click, Add button | Add a shape or a light (Firefox keeps Shift + right click for its own menu: use the button) |
+| Ctrl/Cmd + L held + move the mouse | Move the sun of the environment |
 | F, double-click | Frame the selection |
 | Delete or Backspace | Delete |
 | Ctrl/Cmd + D | Duplicate |

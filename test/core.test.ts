@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ENVIRONMENT_PRESETS,
   History,
   addObject,
   changeLightType,
@@ -14,10 +15,13 @@ import {
   parseLevel,
   removeContent,
   removeObjects,
+  setEnvironment,
   setFolderColor,
+  sunDirection,
   setMaterialColor,
   setProperty,
   setTransforms,
+  turnSun,
   ungroupObjects,
   validateCatalog,
   validateLevel,
@@ -310,5 +314,41 @@ describe('light warmth and shapes', () => {
     const { level, id } = addObject(emptyLevel(), catalog, 'shape_cube', [0, 0, 0])
     expect(id).toBe('shape_cube_1')
     expect(validateLevel(level, catalog)).toEqual([])
+  })
+})
+
+describe('environment', () => {
+  const noon = ENVIRONMENT_PRESETS.find((preset) => preset.id === 'noon')!.environment
+
+  it('puts the sun on the horizon at 6 and 18, highest at 12, lowest at 0 and 24', () => {
+    const height = (time: number) => sunDirection({ time, direction: 0 })[1]
+    expect(height(6)).toBeCloseTo(0)
+    expect(height(18)).toBeCloseTo(0)
+    expect(height(12)).toBeCloseTo(Math.sin((70 * Math.PI) / 180))
+    expect(height(0)).toBeCloseTo(-height(12))
+    expect(height(24)).toBeCloseTo(height(0))
+  })
+
+  it('wraps the time over midnight and the direction over a full turn', () => {
+    expect(turnSun({ ...noon, time: 23, direction: 350 }, 20, 2)).toMatchObject({ time: 1, direction: 10 })
+    expect(turnSun({ ...noon, time: 1, direction: 10 }, -20, -2)).toMatchObject({ time: 23, direction: 350 })
+    expect(turnSun({ ...noon, time: 0, direction: 0 }, -0.001, -0.001)).toMatchObject({ time: 0, direction: 0 })
+  })
+
+  it('accepts every preset and the ends of a range, refuses what is outside', () => {
+    const errors = (environment: unknown) => validateLevel({ ...emptyLevel(), environment }, catalog)
+    for (const preset of ENVIRONMENT_PRESETS) expect(errors(preset.environment)).toEqual([])
+    expect(errors({ ...noon, time: 0 })).toEqual([])
+    expect(errors({ ...noon, time: 24 })).toEqual([])
+    expect(errors({ ...noon, time: 24.1 })).toHaveLength(1)
+    expect(errors({ ...noon, fog: NaN })).toHaveLength(1)
+    expect(errors({ time: 12 })).toHaveLength(1)
+    expect(errors(null)).toHaveLength(1)
+  })
+
+  it('removes the key when the environment is removed', () => {
+    const level = setEnvironment(emptyLevel(), noon)
+    expect(level.environment).toEqual(noon)
+    expect(setEnvironment(level, null)).toEqual(emptyLevel())
   })
 })

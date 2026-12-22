@@ -3,6 +3,7 @@ import { computed, markRaw, onMounted, onUnmounted, provide, ref, shallowRef, us
 import EditorContentBrowser, { type ContentEntry } from './components/EditorContentBrowser.vue'
 import EditorSearchSelect, { type SelectOption } from './components/EditorSearchSelect.vue'
 import EditorDetails from './components/EditorDetails.vue'
+import EditorEnvironment from './components/EditorEnvironment.vue'
 import EditorMapDialog, { type HeightmapSize } from './components/EditorMapDialog.vue'
 import EditorOutliner from './components/EditorOutliner.vue'
 import EditorQuickAdd from './components/EditorQuickAdd.vue'
@@ -11,7 +12,8 @@ import type { UiIconName } from './ui/icons'
 import { OVERLAY } from './overlay'
 import { disposeTree, EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from '../three/map.js'
-import type { Catalog, Level, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
+import type { Catalog, Level, LevelEnvironment, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
+import { ENVIRONMENT_PRESETS, setEnvironment, turnSun } from '../core/environment.js'
 import type { StorageAdapter } from '../core/storage.js'
 import { contentTypes, contentUrl, isWithin, moveContent, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
 import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
@@ -82,6 +84,8 @@ const walking = ref(false)
 const terrainHidden = ref(false)
 const terrainError = ref<string | null>(null)
 const loadingMap = ref(false)
+const environmentOpen = ref(false)
+let movingSun = false
 const mapBounds = shallowRef<Bounds | null>(null)
 const mapSize = computed(() => {
   const b = mapBounds.value
@@ -141,6 +145,7 @@ let commitTimer: ReturnType<typeof setTimeout> | null = null
 watch([editor, () => level.value.objects], ([scene, objects]) => scene?.syncObjects(objects), { deep: true })
 watch([editor, selectedIds], ([scene, ids]) => scene?.select(ids))
 watch([editor, terrainHidden], ([scene, hidden]) => scene?.setTerrainHidden(hidden))
+watch([editor, () => level.value.environment], ([scene, environment]) => scene?.setEnvironment(environment ?? null))
 watch([editor, hiddenIds], ([scene, ids]) => scene?.setHidden(ids))
 watch([editor, gizmoMode, gizmoAxis], ([scene, mode, axis]) => scene?.setGizmoMode(mode, axis))
 watch([editor, translationSnap, rotationSnap, scaleSnap], ([scene, t, r, s]) => scene?.setSnaps(t, r, s))
@@ -187,11 +192,11 @@ function toggleHidden(id: string): void {
   hiddenIds.value = hiddenIds.value.includes(id) ? hiddenIds.value.filter((h) => h !== id) : [...hiddenIds.value, id]
 }
 
-type EditState = Pick<Level, 'version' | 'objects' | 'terrain'>
+type EditState = Pick<Level, 'version' | 'objects' | 'terrain' | 'environment'>
 
 const snapshot = (): string => {
-  const { version, objects, terrain } = level.value
-  return JSON.stringify({ version, objects, terrain } satisfies EditState)
+  const { version, objects, terrain, environment } = level.value
+  return JSON.stringify({ version, objects, terrain, environment } satisfies EditState)
 }
 const canUndo = computed(() => historyIndex.value > 0)
 const canRedo = computed(() => historyIndex.value < history.value.length - 1)
@@ -210,7 +215,8 @@ function restoreHistory(index: number): void {
   if (saved === undefined) return
   restoring = true
   historyIndex.value = index
-  const { objects, terrain } = JSON.parse(saved) as EditState
+  const { objects, terrain, environment } = JSON.parse(saved) as EditState
+  level.value = setEnvironment(level.value, environment ?? null)
   level.value.objects = objects
   if (terrain === undefined) delete level.value.terrain
   else level.value.terrain = terrain
@@ -228,7 +234,7 @@ function redo(): void {
 }
 
 watch(
-  () => [level.value.objects, level.value.terrain],
+  () => [level.value.objects, level.value.terrain, level.value.environment],
   () => {
     if (restoring) {
       restoring = false
@@ -513,6 +519,28 @@ function duplicateSelected(): void {
   selectedIds.value = result.ids
 }
 
+function changeEnvironment(environment: LevelEnvironment | null): void {
+  level.value = setEnvironment(level.value, environment)
+}
+
+const DEGREES_PER_PIXEL = 0.4
+const HOURS_PER_PIXEL = 0.02
+
+function moveSun(event: PointerEvent): void {
+  if (!movingSun) return
+  if (!event.ctrlKey && !event.metaKey) return stopMovingSun()
+  const environment = level.value.environment ?? ENVIRONMENT_PRESETS.find((preset) => preset.id === 'noon')!.environment
+  changeEnvironment(turnSun(environment, event.movementX * DEGREES_PER_PIXEL, event.movementY * HOURS_PER_PIXEL))
+}
+
+function stopMovingSun(): void {
+  movingSun = false
+}
+
+function onKeyUp(event: KeyboardEvent): void {
+  if (event.code === 'KeyL' || event.key === 'Control' || event.key === 'Meta') stopMovingSun()
+}
+
 function onKeyDown(event: KeyboardEvent): void {
   if (isTypingTarget(event) || editor.value?.isFlying || editor.value?.isTransforming || editor.value?.isWalking) return
   const command = event.metaKey || event.ctrlKey
@@ -531,6 +559,11 @@ function onKeyDown(event: KeyboardEvent): void {
     event.preventDefault()
     if (event.shiftKey) ungroupSelected()
     else groupSelected()
+    return
+  }
+  if (command && event.code === 'KeyL') {
+    event.preventDefault()
+    movingSun = active.value !== null
     return
   }
   if (command && event.code === 'KeyD') {
@@ -696,12 +729,18 @@ onMounted(() => {
   host?.attach?.({ getLevel, loadLevel })
   commitHistory()
   window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
+  window.addEventListener('pointermove', moveSun)
+  window.addEventListener('blur', stopMovingSun)
   startOnce()
 })
 
 onUnmounted(() => {
   if (commitTimer) clearTimeout(commitTimer)
   window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('pointermove', moveSun)
+  window.removeEventListener('blur', stopMovingSun)
   stopWatchingContent?.()
   editor.value?.dispose()
 })
@@ -717,6 +756,7 @@ onUnmounted(() => {
         <UiIcon name="map" :size="14" /> {{ mapSize }}
       </span>
       <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !content?.addMap" :title="content?.addMap ? 'Load your own terrain' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
+      <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active" :aria-expanded="environmentOpen" title="Sky, sun, clouds and fog of the level" @click="environmentOpen = !environmentOpen"><UiIcon name="sun" :size="14" /> Environment</button>
       <div class="ml-auto flex flex-wrap items-center gap-1">
         <button type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
         <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !storage" @click="openLevel">Open…</button>
@@ -737,6 +777,7 @@ onUnmounted(() => {
     <div class="flex min-h-0 flex-1 gap-2 p-2">
       <div class="relative min-w-0 flex-1 overflow-hidden rounded-2xl">
         <div ref="viewportRef" class="absolute inset-0" @pointerdown.capture="dropFocus" />
+        <EditorEnvironment v-if="environmentOpen && !walking" class="absolute right-2 top-2 z-10" :environment="level.environment ?? null" @change="changeEnvironment" @close="environmentOpen = false" />
         <p v-if="walking" class="le-panel-glass pointer-events-none absolute bottom-3 left-1/2 m-0 -translate-x-1/2 px-4 py-2 text-sm font-bold">
           Walking · WASD to move, mouse to look, Esc to leave
         </p>

@@ -1,3 +1,4 @@
+import { ENVIRONMENT_RANGES } from './environment.js'
 import type { Catalog, Level, LevelObject, ObjectType, PropertyDef, PropertyValue, Transform, Vec3 } from './types.js'
 import { nameOf } from './content.js'
 import { NEUTRAL_WARMTH } from './light-color.js'
@@ -140,6 +141,16 @@ function terrainError(terrain: unknown): string | null {
   return isLength(terrain.height) ? null : 'Level terrain height must be a positive number'
 }
 
+function environmentError(environment: unknown): string | null {
+  if (environment === undefined) return null
+  if (!isPlainObject(environment)) return 'Level environment must be an object'
+  for (const [key, [min, max]] of Object.entries(ENVIRONMENT_RANGES)) {
+    const value = environment[key]
+    if (typeof value !== 'number' || !(value >= min && value <= max)) return `Level environment "${key}" must be a number from ${min} to ${max}`
+  }
+  return null
+}
+
 export function validateLevel(value: unknown, catalog: Catalog): string[] {
   if (typeof value !== 'object' || value === null) return ['Level must be an object']
   const level = value as Partial<Level>
@@ -148,6 +159,8 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
   if (level.name !== undefined && typeof level.name !== 'string') return ['Level name must be text']
   const brokenTerrain = terrainError(level.terrain)
   if (brokenTerrain) return [brokenTerrain]
+  const brokenEnvironment = environmentError(level.environment)
+  if (brokenEnvironment) return [brokenEnvironment]
   if (level.folderColors !== undefined) {
     if (!isPlainObject(level.folderColors)) return ['Level folderColors must be an object']
     const broken = Object.entries(level.folderColors).find(([, color]) => typeof color !== 'string' || !HEX.test(color))
