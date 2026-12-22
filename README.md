@@ -127,8 +127,8 @@ The editor adds its own types, so their ids are reserved:
   intensity. Point and spot lights have a range, the spot a cone, and the spot and the sun an aim angle in degrees. A
   level holds at most 8 lights.
 
-The editor has its own soft lighting. It dims as soon as the level has a visible light, so you see what your lights do;
-hide them in the outliner to get it back.
+The editor lights an empty level as a clear day outside. A sun of your own replaces the editor's sun; with only point or
+spot lights, the scene turns to evening so you see what they do. Hide your lights in the outliner to get the day back.
 
 - The three lights cast shadows. Those of a sun are drawn up to 128 m around the view, sharper when you zoom in.
 - Select a light to see its reach: the cone of a spot (the outer rays mark its edge, the inner ones the area at full
@@ -271,7 +271,7 @@ gizmo drag, a fly or a test walk. Put one editor per page.
 
 ```bash
 npm install
-npm run dev        # example page: heightmap + 2 models, saved in localStorage
+npm run dev        # example page: flat ground + 2 models, saved in localStorage
 npm test           # core unit tests
 npm run typecheck
 npm run build      # dist/

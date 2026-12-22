@@ -62,9 +62,5 @@ function png(width, height, gray) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }
 
-writeFileSync(new URL('heightmap.png', out), png(129, 129, (u, v) => {
-  const edge = Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5)) * 2
-  const hills = 0.5 + 0.5 * Math.sin(u * 9) * Math.cos(v * 7)
-  return Math.round(255 * Math.min(1, Math.max(0, edge - 0.45) * 1.8) * hills)
-}))
+writeFileSync(new URL('flat.png', out), png(2, 2, () => 0))
 console.log('example assets written')

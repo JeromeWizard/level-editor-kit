@@ -32,7 +32,7 @@ export async function loadMapObject(source: MapSource): Promise<THREE.Object3D> 
   context.drawImage(image, 0, 0, cols, rows)
   const pixels = context.getImageData(0, 0, cols, rows).data
   const geometry = heightmapGeometry(pixels, cols, rows, source.size, source.height)
-  const material = new THREE.MeshStandardMaterial({ color: source.color ?? '#7a9a5a', roughness: 1 })
+  const material = new THREE.MeshStandardMaterial({ color: source.color ?? '#7d8085', roughness: 1 })
   const mesh = new THREE.Mesh(geometry, material)
   mesh.name = 'heightmap'
   return mesh

@@ -10,6 +10,7 @@ import { findType, isLight, isShape } from '../core/level.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
 import { createPlacementGhost, DEFAULT_GHOST_COLOR } from './placementGhost.js'
 import { createShape, shapeGeometry } from './shapes.js'
+import { createSky, HORIZON } from './sky.js'
 import { pointPreview, spotPreview, sunPreview } from './lightPreview.js'
 
 export interface PlacementRequest {
@@ -35,7 +36,6 @@ interface PlacedObject {
   signature: string
 }
 
-const SKY_COLOR = 0x1d2233
 const FLY_SPEED = 6
 const FLY_FAST = 3
 const LOOK_SPEED = 0.003
@@ -44,7 +44,9 @@ const GHOST_LIFT = 0.5
 const EYE_HEIGHT = 1.6
 const WALK_SPEED = 3.2
 const BLANK_AREA: Bounds = { min: [-30, -30], max: [30, 30] }
-const DIMMED_LIGHTING = 0.2
+const DAYLIGHT = { sky: 0.8, sun: 2.1, reflections: 0.3, background: 1 }
+const DAYLIGHT_WITH_LEVEL_SUN = { sky: 0.35, sun: 0, reflections: 0.12, background: 1 }
+const EVENING = { sky: 0.4, sun: 0, reflections: 0.12, background: 0.3 }
 const WALK_MARGIN = 0.25
 const MIN_SCALE = 0.05
 const STEP_UP = 0.6
@@ -77,7 +79,7 @@ const LIGHT_NEAR = 0.1
 const SUN_SHADOW_RESOLUTION = 2048
 const SUN_SHADOW_RADII = [16, 32, 64, 128]
 const SUN_SHADOW_DEPTH = 200
-const FLOOR_COLOR = 0x5a6072
+const FLOOR_COLOR = 0x7d8085
 const FLOOR_SIZE = 2000
 
 function lightHelper(color: string): THREE.Mesh {
@@ -253,8 +255,9 @@ export class EditorScene {
   private terrainHidden = false
   private readonly floor = createFloor()
   private sunShadowArea = ''
-  private readonly defaultSky = new THREE.HemisphereLight(0xe8f0ff, 0x6d665c)
-  private readonly defaultSun = new THREE.DirectionalLight(0xfff1dc)
+  private readonly defaultSky = new THREE.HemisphereLight(0xd6e8ff, 0x9a9484)
+  private readonly defaultSun = new THREE.DirectionalLight(0xfff0d6)
+  private readonly fog = new THREE.Fog(HORIZON)
   private framedArea = ''
   private readonly gizmo: TransformControls
   private readonly selectionBounds = new THREE.Box3()
@@ -300,9 +303,11 @@ export class EditorScene {
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null }
     this.controls.maxPolarAngle = Math.PI / 2 - 0.02
 
-    this.scene.background = new THREE.Color(SKY_COLOR)
+    this.scene.background = createSky()
+    this.scene.fog = this.fog
     this.defaultSun.position.set(6, 12, 8)
-    this.scene.add(this.defaultSky, this.defaultSun, this.floor)
+    castShadow(this.defaultSun, SUN_SHADOW_RESOLUTION)
+    this.scene.add(this.defaultSky, this.defaultSun, this.defaultSun.target, this.floor)
     const pmrem = new THREE.PMREMGenerator(this.renderer)
     const room = new RoomEnvironment()
     this.envMap = pmrem.fromScene(room, 0.04).texture
@@ -382,7 +387,9 @@ export class EditorScene {
     }
     const { min, max } = bounds ?? BLANK_AREA
     const reach = Math.max(max[0] - min[0], max[1] - min[1])
-    this.grid = new THREE.GridHelper(reach, Math.max(1, Math.round(reach / cell)), 0x55607a, 0x3a4258)
+    this.grid = new THREE.GridHelper(reach, Math.max(1, Math.round(reach / cell)), 0x14171d, 0x14171d)
+    this.grid.material.transparent = true
+    this.grid.material.opacity = 0.18
     this.grid.position.set((min[0] + max[0]) / 2, 0.01, (min[1] + max[1]) / 2)
     this.grid.raycast = () => {}
     this.scene.add(this.grid)
@@ -480,7 +487,8 @@ export class EditorScene {
   }
 
   private aimSunShadows(): void {
-    const suns = [...this.placed.values()].flatMap(({ object }) => object?.children.filter((child) => child instanceof THREE.DirectionalLight) ?? [])
+    const placedSuns = [...this.placed.values()].flatMap(({ object }) => object?.children.filter((child) => child instanceof THREE.DirectionalLight) ?? [])
+    const suns = this.defaultSun.visible ? [this.defaultSun, ...placedSuns] : placedSuns
     if (!suns.length) return
     const roaming = this.flying || this.walking
     const distance = this.camera.position.distanceTo(this.controls.target)
@@ -512,11 +520,15 @@ export class EditorScene {
 
   private updateDefaultLighting(): void {
     this.refreshShadows()
-    const isLit = [...this.placed.values()].some(({ object }) => object?.visible && object.userData.light)
-    const share = isLit ? DIMMED_LIGHTING : 1
-    this.defaultSky.intensity = 1.2 * share
-    this.defaultSun.intensity = isLit ? 0 : 1.4
-    this.scene.environmentIntensity = 0.45 * share
+    const lights = [...this.placed.values()].flatMap(({ object }) => (object?.visible && object.userData.light ? [object] : []))
+    const hasSun = lights.some((light) => light.children.some((child) => child instanceof THREE.DirectionalLight))
+    const ambience = hasSun ? DAYLIGHT_WITH_LEVEL_SUN : lights.length ? EVENING : DAYLIGHT
+    this.defaultSky.intensity = ambience.sky
+    this.defaultSun.intensity = ambience.sun
+    this.defaultSun.visible = ambience.sun > 0
+    this.scene.environmentIntensity = ambience.reflections
+    this.scene.backgroundIntensity = ambience.background
+    this.fog.color.copy(HORIZON).multiplyScalar(ambience.background)
   }
 
   private showLightPreviews(ids: readonly string[]): void {
@@ -1041,6 +1053,8 @@ export class EditorScene {
     }
     if (this.gizmoDragging) this.updateSelectionBox()
     this.aimSunShadows()
+    this.fog.near = this.camera.far * 0.4
+    this.fog.far = this.camera.far
     this.renderer.render(this.scene, this.camera)
   }
 
@@ -1076,6 +1090,8 @@ export class EditorScene {
     disposeTree(this.floor)
     for (const model of this.models.values()) void model.then(disposeTree, () => {})
     this.envMap.dispose()
+    ;(this.scene.background as THREE.Texture).dispose()
+    this.defaultSun.dispose()
     this.renderer.dispose()
     this.renderer.forceContextLoss()
     el.remove()
