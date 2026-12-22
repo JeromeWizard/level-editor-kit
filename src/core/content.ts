@@ -5,6 +5,7 @@ export interface ContentListing {
   base: string
   folders: string[]
   models: string[]
+  versions?: Record<string, number>
 }
 
 export interface ContentAdapter {
@@ -68,16 +69,16 @@ export function movedPath(path: string, from: string, to: string): string {
   return isWithin(path, from) ? to + path.slice(from.length) : path
 }
 
-export function contentUrl(base: string, path: string): string {
-  return base + path.split('/').map(encodeURIComponent).join('/')
+export function contentUrl(base: string, path: string, version?: number): string {
+  return base + path.split('/').map(encodeURIComponent).join('/') + (version === undefined ? '' : `?v=${version}`)
 }
 
-export function contentTypes(listing: Pick<ContentListing, 'base' | 'models'>): ObjectType[] {
+export function contentTypes(listing: Pick<ContentListing, 'base' | 'models' | 'versions'>): ObjectType[] {
   return listing.models.map((path) => ({
     id: path,
     label: nameOf(path).replace(/\.(glb|gltf)$/i, ''),
     category: folderOf(path),
-    model: contentUrl(listing.base, path),
+    model: contentUrl(listing.base, path, listing.versions?.[path]),
   }))
 }
 

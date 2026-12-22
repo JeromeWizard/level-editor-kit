@@ -93,13 +93,13 @@ const keysOpen = ref(false)
 let movingSun = false
 const mapBounds = shallowRef<Bounds | null>(null)
 const PANELS_KEY = 'level-editor-kit.panels.v1'
-const PANEL_LIMITS = { aside: [240, 640], outliner: [120, 600], browser: [140, 520] } as const
+const PANEL_LIMITS = { aside: [240, 640], outliner: [120, 600], browser: [140, 520], tile: [64, 240] } as const
 type PanelKey = keyof typeof PANEL_LIMITS
 const panels = ref<Record<PanelKey, number>>(readPanels())
 const collapsed = ref({ outliner: false, details: false, browser: false })
 
 function readPanels(): Record<PanelKey, number> {
-  const defaults = { aside: 320, outliner: 256, browser: 224 }
+  const defaults = { aside: 320, outliner: 256, browser: 224, tile: 96 }
   try {
     const stored = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}') as Partial<Record<PanelKey, number>>
     return Object.fromEntries(
@@ -112,6 +112,20 @@ function readPanels(): Record<PanelKey, number> {
   } catch {
     return defaults
   }
+}
+
+function savePanels(): void {
+  try {
+    localStorage.setItem(PANELS_KEY, JSON.stringify(panels.value))
+  } catch (error) {
+    console.warn('[level editor] panel sizes not saved', error)
+  }
+}
+
+function resizeTiles(size: number): void {
+  const [min, max] = PANEL_LIMITS.tile
+  panels.value = { ...panels.value, tile: Math.min(max, Math.max(min, size)) }
+  savePanels()
 }
 
 function startResize(key: PanelKey, event: PointerEvent): void {
@@ -127,11 +141,7 @@ function startResize(key: PanelKey, event: PointerEvent): void {
     handle.removeEventListener('pointermove', move)
     handle.removeEventListener('pointerup', stop)
     handle.removeEventListener('lostpointercapture', stop)
-    try {
-      localStorage.setItem(PANELS_KEY, JSON.stringify(panels.value))
-    } catch (error) {
-      console.warn('[level editor] panel sizes not saved', error)
-    }
+    savePanels()
   }
   handle.addEventListener('pointermove', move)
   handle.addEventListener('pointerup', stop)
@@ -403,7 +413,10 @@ async function refreshContent(beforeCheck?: () => void): Promise<void> {
   const types = contentTypes(next)
   for (const type of types) knownTypes.set(type.id, type)
   active.value = markRaw({ types: [...sourceCatalog!.types, ...knownTypes.values()] })
-  if (editor.value) editor.value.catalog = active.value
+  if (editor.value) {
+    editor.value.catalog = active.value
+    editor.value.syncObjects(level.value.objects)
+  }
   beforeCheck?.()
   const onDisk = new Set(next.models)
   const missing = [...new Set(level.value.objects.map((p) => p.type))].filter((type) => isWithin(type, next.root) && !onDisk.has(type))
@@ -698,11 +711,38 @@ function pick(typeId: string): void {
   })
 }
 
+let draggedType: string | null = null
+
+function dragType(typeId: string | null): void {
+  if (typeId === null && draggedType !== null && armedId.value === draggedType) editor.value?.cancelPlacing()
+  draggedType = typeId
+}
+
+function dragOverScene(event: DragEvent): void {
+  if (draggedType === null) return
+  if (armedId.value !== draggedType) pick(draggedType)
+  if (armedId.value !== draggedType) return
+  event.preventDefault()
+  event.dataTransfer!.dropEffect = 'copy'
+  editor.value!.previewPlacing(event)
+}
+
+function leaveScene(event: DragEvent): void {
+  if (draggedType !== null && !viewportRef.value!.contains(event.relatedTarget as Node | null)) editor.value?.cancelPlacing()
+}
+
+function dropOnScene(event: DragEvent): void {
+  if (draggedType === null) return
+  event.preventDefault()
+  editor.value?.placeUnder(event)
+  dragType(null)
+}
+
 const terrain = computed<EditorMap | null>(() => {
   const own = level.value.terrain
   if (own === undefined) return props.map ?? null
   if (own === null) return null
-  const url = contentUrl(listing.value?.base ?? '/', own.path)
+  const url = contentUrl(listing.value?.base ?? '/', own.path, listing.value?.versions?.[own.path])
   if (own.kind === 'gltf') return { source: { kind: 'gltf', url }, bounds: own.bounds }
   const { path: _, ...shape } = own
   return { source: { ...shape, url } }
@@ -834,7 +874,7 @@ onUnmounted(() => {
     </header>
     <div class="flex min-h-0 flex-1 gap-2 p-2">
       <div class="relative min-w-0 flex-1 overflow-hidden rounded-2xl">
-        <div ref="viewportRef" class="absolute inset-0" @pointerdown.capture="dropFocus" />
+        <div ref="viewportRef" class="absolute inset-0" @pointerdown.capture="dropFocus" @dragenter="dragOverScene" @dragover="dragOverScene" @dragleave="leaveScene" @drop="dropOnScene" />
         <EditorEnvironment v-if="environmentOpen && !walking" class="absolute right-2 top-2 z-10" :environment="level.environment ?? null" @change="changeEnvironment" @close="environmentOpen = false" />
         <p v-if="walking" class="le-panel-glass pointer-events-none absolute bottom-3 left-1/2 m-0 -translate-x-1/2 px-4 py-2 text-sm font-bold">
           Walking · WASD (ZQSD on AZERTY) to move, mouse to look, Esc to leave
@@ -916,7 +956,11 @@ onUnmounted(() => {
       :terrain-path="level.terrain?.path ?? null"
       :armed-id="armedId"
       @toggle="collapsed.browser = !collapsed.browser"
+      :tile-size="panels.tile"
+      :tile-limits="PANEL_LIMITS.tile"
       @pick="pick"
+      @drag="dragType"
+      @resize-tiles="resizeTiles"
       @create="createFolder"
       @move="moveInContent"
       @remove="removeFolder"

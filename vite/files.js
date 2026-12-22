@@ -42,17 +42,22 @@ export function openContent(directory) {
   function list() {
     const folders = []
     const models = []
+    const versions = {}
     const visit = (directoryPath, path) => {
       folders.push(path)
       const entries = readdirSync(directoryPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue
         if (entry.isDirectory()) visit(join(directoryPath, entry.name), `${path}/${entry.name}`)
-        else if (entry.isFile() && MODEL.test(entry.name)) models.push(`${path}/${entry.name}`)
+        else if (entry.isFile() && MODEL.test(entry.name)) {
+          const model = `${path}/${entry.name}`
+          models.push(model)
+          versions[model] = statSync(join(directoryPath, entry.name)).mtimeMs
+        }
       }
     }
     visit(root, name)
-    return { root: name, folders, models }
+    return { root: name, folders, models, versions }
   }
 
   function create(path) {

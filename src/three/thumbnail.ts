@@ -3,8 +3,11 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { loadGltf } from './gltf.js'
 import { disposeTree } from './scene.js'
 
-const SIZE = 192
+const SIZE = 320
 const VIEW = new THREE.Vector3(1, 0.8, 1.3).normalize()
+const VIEW_OF_FLAT = new THREE.Vector3(0.5, 2, 0.8).normalize()
+const FLAT_RATIO = 0.15
+const MARGIN = 1.08
 
 let studio: { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera } | null = null
 let queue: Promise<unknown> = Promise.resolve()
@@ -29,19 +32,33 @@ function openStudio(): NonNullable<typeof studio> {
   return studio
 }
 
+export function frameBox(camera: THREE.PerspectiveCamera, box: THREE.Box3): void {
+  const center = box.getCenter(new THREE.Vector3())
+  const size = box.getSize(new THREE.Vector3())
+  const isFlat = size.y <= Math.max(size.x, size.z) * FLAT_RATIO
+  camera.position.copy(center).add(isFlat ? VIEW_OF_FLAT : VIEW)
+  camera.lookAt(center)
+  const toCamera = camera.quaternion.clone().invert()
+  const slope = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+  let distance = 1e-4
+  for (let corner = 0; corner < 8; corner++) {
+    const { x, y, z } = new THREE.Vector3(corner & 1 ? 0.5 : -0.5, corner & 2 ? 0.5 : -0.5, corner & 4 ? 0.5 : -0.5).multiply(size).applyQuaternion(toCamera)
+    distance = Math.max(distance, z + (Math.max(Math.abs(x), Math.abs(y)) * MARGIN) / slope)
+  }
+  camera.position.copy(center).addScaledVector(isFlat ? VIEW_OF_FLAT : VIEW, distance)
+  camera.near = distance / 100
+  camera.far = distance + size.length()
+  camera.updateProjectionMatrix()
+  camera.updateMatrixWorld()
+}
+
 async function takePicture(url: string): Promise<string> {
   const { renderer, scene, camera } = openStudio()
   const model = (await loadGltf(url)).scene
   try {
     const box = new THREE.Box3().setFromObject(model)
     if (box.isEmpty()) throw new Error(`${url} has nothing to show`)
-    const { center, radius } = box.getBoundingSphere(new THREE.Sphere())
-    const distance = Math.max(radius, 1e-4) / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))
-    camera.position.copy(center).addScaledVector(VIEW, distance)
-    camera.near = distance / 100
-    camera.far = distance * 3
-    camera.lookAt(center)
-    camera.updateProjectionMatrix()
+    frameBox(camera, box)
     scene.add(model)
     renderer.render(scene, camera)
     return renderer.domElement.toDataURL()

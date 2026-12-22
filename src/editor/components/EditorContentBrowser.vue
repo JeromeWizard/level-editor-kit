@@ -34,10 +34,14 @@ const props = defineProps<{
   terrainPath: string | null
   armedId: string | null
   collapsed: boolean
+  tileSize: number
+  tileLimits: readonly [number, number]
 }>()
 
 const emit = defineEmits<{
   pick: [typeId: string]
+  drag: [typeId: string | null]
+  resizeTiles: [size: number]
   toggle: []
   create: [path: string]
   move: [from: string, to: string]
@@ -173,21 +177,30 @@ function paint(hex: string | null): void {
   menu.value = null
 }
 
-function startDrag(event: DragEvent, path: string): void {
+function zoomTiles(event: WheelEvent): void {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  emit('resizeTiles', props.tileSize * Math.exp(-event.deltaY * 0.002))
+}
+
+function startDrag(event: DragEvent, path: string, typeId: string | null = null): void {
   dragged.value = path
-  event.dataTransfer!.effectAllowed = 'move'
+  emit('drag', typeId)
+  event.dataTransfer!.effectAllowed = typeId === null ? 'move' : 'copyMove'
   event.dataTransfer!.setData('text/plain', path)
 }
 
 function endDrag(): void {
+  emit('drag', null)
   dragged.value = null
   dropTarget.value = null
 }
 
 function overFolder(event: DragEvent, folder: string): void {
   const from = dragged.value
-  if (from === null || !isDisk(folder) || isWithin(folder, from) || folderOf(from) === folder) return
+  if (from === null || !isDisk(from) || !isDisk(folder) || isWithin(folder, from) || folderOf(from) === folder) return
   event.preventDefault()
+  event.dataTransfer!.dropEffect = 'move'
   dropTarget.value = folder
 }
 
@@ -243,9 +256,10 @@ function dropOn(folder: string): void {
       <div class="flex items-center gap-2 border-b-2 border-ink-600/50 px-3 py-2">
         <UiIcon name="search" :size="16" class="text-mist" />
         <input v-model="search" type="search" placeholder="Search" class="le-input py-1 text-sm" />
+        <input type="range" class="w-28 shrink-0 accent-[rgb(var(--le-pool))]" :min="tileLimits[0]" :max="tileLimits[1]" :value="tileSize" title="Tile size (Ctrl/Cmd + wheel)" aria-label="Tile size" @input="emit('resizeTiles', Number(($event.target as HTMLInputElement).value))" />
       </div>
       <p v-if="!visible.length && !visibleFolders.length && !query && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
-      <div class="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 overflow-y-auto p-3">
+      <div class="grid min-h-0 flex-1 auto-rows-min gap-2 overflow-y-auto p-3" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${tileSize}px, 1fr))` }" @wheel="zoomTiles">
         <button
           v-for="path in visibleFolders"
           :key="path"
@@ -262,23 +276,23 @@ function dropOn(folder: string): void {
           @drop.prevent="dropOn(path)"
         >
           <span class="flex aspect-square w-full items-center justify-center rounded-lg bg-ink-800 text-mist"><UiIcon name="folder" :size="40" :fill="colors[path] !== undefined" :style="{ color: colors[path] }" /></span>
-          <span class="w-full truncate">{{ nameOf(path) }}</span>
+          <span class="line-clamp-2 w-full [overflow-wrap:anywhere]">{{ nameOf(path) }}</span>
         </button>
         <button
           v-for="entry in visible"
           :key="entry.id"
           type="button"
           :title="entry.label"
-          :draggable="isDisk(entry.folder)"
+          draggable="true"
           :class="['flex flex-col items-center gap-1 rounded-xl border-2 p-1.5 text-[11px] font-bold', armedId === entry.id ? 'border-sun bg-sun/10' : 'border-transparent bg-ink-950/50 hover:border-ink-500']"
           @click="emit('pick', entry.id)"
-          @dragstart="startDrag($event, entry.id)"
+          @dragstart="startDrag($event, entry.id, entry.id)"
           @dragend="endDrag"
         >
           <img v-if="entry.preview" :src="entry.preview" alt="" draggable="false" class="aspect-square w-full rounded-lg bg-ink-800 object-contain" loading="lazy" />
           <EditorThumbnail v-else-if="entry.model" :key="entry.model" :model="entry.model" />
           <span v-else class="flex aspect-square w-full items-center justify-center rounded-lg bg-ink-800 text-mist"><UiIcon :name="iconOf(entry)" :size="32" /></span>
-          <span class="w-full truncate">{{ entry.label }}</span>
+          <span class="line-clamp-2 w-full [overflow-wrap:anywhere]">{{ entry.label }}</span>
         </button>
       </div>
     </div>

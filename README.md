@@ -68,6 +68,8 @@ editor.content = projectContent()
 The dev server creates `public/level-editor/` when it starts. In the content browser:
 
 - A folder shows only what is directly in it: click a subfolder to enter it. Search looks in the subfolders too.
+- Replace a model file on the disk: its picture and its copies in the level follow. For a `.gltf` with separate files,
+  the `.gltf` itself has to change.
 - **+** or right click on a folder: new folder. Right click also renames, deletes and colours it.
 - Drag a model or a folder onto another folder to move it.
 
@@ -294,7 +296,8 @@ A / Z / E / R: these keys go by their place on the keyboard. Ctrl/Cmd shortcuts 
 | Left drag | Orbit |
 | Right button held + W A S D, Q E, Shift | Fly (press Shift after the right button to go faster) |
 | Wheel, middle drag | Zoom, pan |
-| Click a content tile, then click in the viewport | Place (Esc cancels) |
+| Click a content tile, then click in the viewport, or drag the tile into it | Place (Esc cancels) |
+| Ctrl/Cmd + wheel over the content tiles | Resize them, as the slider next to Search does |
 | Click, Shift + click | Select, add or remove from selection |
 | Ctrl/Cmd + drag | Box select (with Shift: add) |
 | Alt + click | Select one member of a group |

@@ -168,8 +168,8 @@ function round(value: number): number {
   return Number(value.toFixed(4))
 }
 
-function signature(object: LevelObject): string {
-  return JSON.stringify([object.type, object.materials ?? null, isLight(object.type) ? object.properties : null])
+function signature(object: LevelObject, model: string): string {
+  return JSON.stringify([object.type, model, object.materials ?? null, isLight(object.type) ? object.properties : null])
 }
 
 function place(target: THREE.Object3D, object: LevelObject): void {
@@ -439,7 +439,7 @@ export class EditorScene {
     }
     this.updateDefaultLighting()
     for (const object of objects) {
-      const sig = signature(object)
+      const sig = signature(object, findType(this.catalog, object.type).model)
       const entry = this.placed.get(object.id)
       if (entry && entry.signature === sig) {
         if (entry.object) place(entry.object, object)
@@ -759,17 +759,30 @@ export class EditorScene {
 
   private readonly onPlacePointerDown = (event: PointerEvent): void => {
     if (!this.placement || event.button !== 0) return
+    if (this.placeUnder(event)) event.stopImmediatePropagation()
+  }
+
+  placeUnder(event: MouseEvent): boolean {
     const point = this.surfacePoint(event)
-    if (!point) return
-    event.stopImmediatePropagation()
+    if (!this.placement || !point) return false
     if (!this.insideBounds(point)) {
       this.ghost.deny()
-      return
+      return true
     }
     const { place: placeAt } = this.placement
     this.placement = null
     this.ghost.root.visible = false
     placeAt(point)
+    return true
+  }
+
+  previewPlacing(event: MouseEvent): void {
+    const point = this.surfacePoint(event)
+    this.ghost.root.visible = point !== null
+    if (!point) return
+    this.ghostRest.set(point[0], point[1] + GHOST_LIFT, point[2])
+    this.ghost.root.position.copy(this.ghostRest)
+    this.ghost.setValid(this.insideBounds(point))
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -788,13 +801,7 @@ export class EditorScene {
       return
     }
     if (this.placement && !this.flying) {
-      const point = this.surfacePoint(event)
-      this.ghost.root.visible = point !== null
-      if (point) {
-        this.ghostRest.set(point[0], point[1] + GHOST_LIFT, point[2])
-        this.ghost.root.position.copy(this.ghostRest)
-        this.ghost.setValid(this.insideBounds(point))
-      }
+      this.previewPlacing(event)
       return
     }
     if (!this.flying) return

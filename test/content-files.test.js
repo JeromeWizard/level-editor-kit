@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -20,7 +20,16 @@ afterEach(() => rmSync(base, { recursive: true }))
 
 describe('content folder', () => {
   it('creates the root folder and lists folders and models only', () => {
-    expect(content.list()).toEqual({ root: 'level-editor', folders: ['level-editor', 'level-editor/Props'], models: ['level-editor/Props/crate.glb'] })
+    expect(content.list()).toEqual({ root: 'level-editor', folders: ['level-editor', 'level-editor/Props'], models: ['level-editor/Props/crate.glb'], versions: { 'level-editor/Props/crate.glb': expect.any(Number) } })
+  })
+
+  it('gives a replaced file a new version', () => {
+    const file = join(content.root, 'Props', 'crate.glb')
+    const version = () => content.list().versions['level-editor/Props/crate.glb']
+    const before = version()
+    expect(version()).toBe(before)
+    utimesSync(file, new Date(), new Date(before + 1000))
+    expect(version()).not.toBe(before)
   })
 
   it('creates, renames, moves and removes on disk', () => {

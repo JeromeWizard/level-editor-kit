@@ -24,6 +24,8 @@ const GROUPS: Array<{ title: string; keys: Array<{ action: string; azerty: strin
     title: 'Tools',
     keys: [
       { action: 'Select / Move / Rotate / Scale', azerty: 'A / Z / E / R', qwerty: 'Q / W / E / R' },
+      { action: 'Place a model', azerty: 'Click it then the scene, or drag it' },
+      { action: 'Resize the content tiles', azerty: 'Ctrl + wheel over them' },
       { action: 'Change the axis', azerty: 'Space' },
       { action: 'Add a shape or a light', azerty: 'Shift + right click' },
       { action: 'Move the sun', azerty: 'Hold Ctrl + L, move the mouse' },
