@@ -128,8 +128,13 @@ The editor adds its own types, so their ids are reserved:
   level holds at most 8 lights.
 
 The editor has its own soft lighting. It dims as soon as the level has a visible light, so you see what your lights do;
-hide them in the outliner to get it back. Select a spot light to see its cone: the outer rays mark its edge, the inner
-ones the area at full strength, and their length is the range.
+hide them in the outliner to get it back.
+
+- The three lights cast shadows. Those of a sun are drawn up to 128 m around the view, sharper when you zoom in.
+- Select a light to see its reach: the cone of a spot (the outer rays mark its edge, the inner ones the area at full
+  strength), the direction of a sun, the range of a point light.
+- A level without terrain shows a plain floor that receives light and shadows. It belongs to the editor: it is not
+  saved in the level.
 
 Warmth tints the colour: 6500 K leaves it as it is, lower is warmer, higher is colder. To get the same light in your
 game, use `lightColor(color, warmth)` from `level-editor-kit/core`.
