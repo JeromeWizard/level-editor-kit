@@ -756,7 +756,6 @@ onUnmounted(() => {
   <div class="flex h-full min-h-[680px] w-full min-w-[900px] flex-col text-fog">
     <header class="le-panel-flat m-2 mb-0 flex flex-wrap items-center gap-3 px-4 py-2">
       <h1 class="le-display m-0 text-xl text-sun">Editor</h1>
-      <input v-model.trim="level.name" placeholder="Level name" aria-label="Level name" class="le-input w-44 py-1.5 text-sm" />
       <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !content?.addMap" :title="content?.addMap ? 'Load your own terrain' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
       <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active" :aria-expanded="environmentOpen" title="Sky, sun, clouds and fog of the level" @click="environmentOpen = !environmentOpen"><UiIcon name="sun" :size="14" /> Environment</button>
       <div class="ml-auto flex flex-wrap items-center gap-1">
