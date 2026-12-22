@@ -180,7 +180,7 @@ onBeforeUnmount(() => {
         class="fixed z-[300] flex flex-col gap-2 rounded-lg border border-ink-500 bg-ink-900 p-2.5 shadow-2xl outline-none"
         :style="{ top: `${position.top}px`, left: `${position.left}px`, width: `${PANEL_WIDTH}px` }"
         @keydown.stop
-        @keydown.esc="open = false"
+        @keydown.esc.stop="open = false"
       >
         <div
           class="relative h-36 cursor-crosshair touch-none rounded"

@@ -4,6 +4,7 @@ import EditorContentBrowser, { type ContentEntry } from './components/EditorCont
 import EditorSearchSelect, { type SelectOption } from './components/EditorSearchSelect.vue'
 import EditorDetails from './components/EditorDetails.vue'
 import EditorEnvironment from './components/EditorEnvironment.vue'
+import EditorKeys from './components/EditorKeys.vue'
 import EditorMapDialog, { type HeightmapSize } from './components/EditorMapDialog.vue'
 import EditorOutliner from './components/EditorOutliner.vue'
 import EditorQuickAdd from './components/EditorQuickAdd.vue'
@@ -86,12 +87,9 @@ const terrainHidden = ref(false)
 const terrainError = ref<string | null>(null)
 const loadingMap = ref(false)
 const environmentOpen = ref(false)
+const keysOpen = ref(false)
 let movingSun = false
 const mapBounds = shallowRef<Bounds | null>(null)
-const mapSize = computed(() => {
-  const b = mapBounds.value
-  return b ? `${Number((b.max[0] - b.min[0]).toFixed(2))} × ${Number((b.max[1] - b.min[1]).toFixed(2))} m` : null
-})
 const PANELS_KEY = 'level-editor-kit.panels.v1'
 const PANEL_LIMITS = { aside: [240, 640], outliner: [120, 600], browser: [140, 520] } as const
 type PanelKey = keyof typeof PANEL_LIMITS
@@ -585,6 +583,11 @@ function onKeyDown(event: KeyboardEvent): void {
     nextAxis()
     return
   }
+  if (event.code === 'Escape' && !armedId.value && !event.defaultPrevented && !event.repeat) {
+    event.preventDefault()
+    keysOpen.value = true
+    return
+  }
   const mode = GIZMO_MODES.find((m) => m.key === event.code)
   if (mode) chooseTool(mode.mode)
 }
@@ -754,9 +757,6 @@ onUnmounted(() => {
     <header class="le-panel-flat m-2 mb-0 flex flex-wrap items-center gap-3 px-4 py-2">
       <h1 class="le-display m-0 text-xl text-sun">Editor</h1>
       <input v-model.trim="level.name" placeholder="Level name" aria-label="Level name" class="le-input w-44 py-1.5 text-sm" />
-      <span v-if="mapSize" class="le-btn le-btn-sm le-btn-ghost pointer-events-none">
-        <UiIcon name="map" :size="14" /> {{ mapSize }}
-      </span>
       <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active || !content?.addMap" :title="content?.addMap ? 'Load your own terrain' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
       <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active" :aria-expanded="environmentOpen" title="Sky, sun, clouds and fog of the level" @click="environmentOpen = !environmentOpen"><UiIcon name="sun" :size="14" /> Environment</button>
       <div class="ml-auto flex flex-wrap items-center gap-1">
@@ -867,6 +867,7 @@ onUnmounted(() => {
       @color="colorFolder"
     />
     <EditorMapDialog v-if="loadingMap" :can-reset="level.terrain !== undefined && !!map" @load="loadMap" @reset="useProjectMap" @cancel="loadingMap = false" />
+    <EditorKeys v-if="keysOpen" @close="keysOpen = false" />
     <EditorQuickAdd v-if="quickAdd" :key="`${quickAdd.x}:${quickAdd.y}`" :x="quickAdd.x" :y="quickAdd.y" :light-count="lightCount" @pick="pickQuickAdd" @close="quickAdd = null" />
   </div>
   <div ref="overlayRef" />

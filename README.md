@@ -300,6 +300,7 @@ A / Z / E / R: these keys go by their place on the keyboard. Ctrl/Cmd shortcuts 
 | Ctrl/Cmd + D | Duplicate |
 | Ctrl/Cmd + Z, Shift + Ctrl/Cmd + Z or Ctrl + Y | Undo, redo |
 | Ctrl/Cmd + G, Shift + Ctrl/Cmd + G | Group, ungroup |
+| Esc | Show all the keys, for AZERTY and QWERTY. While placing or walking, it cancels or leaves first |
 | Test button | Walk at eye height: W A S D, mouse to look, Esc to leave |
 
 Shortcuts listen on the window, as in the editor this kit comes from: they are ignored while typing in a field, during a
