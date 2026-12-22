@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { loadGltf } from './gltf.js'
+import { MATERIAL_EXTENSION } from '../core/content.js'
+import { fitMaterial, loadMaterial } from './materials.js'
 import { disposeTree } from './scene.js'
 
 const SIZE = 320
@@ -52,9 +54,15 @@ export function frameBox(camera: THREE.PerspectiveCamera, box: THREE.Box3): void
   camera.updateMatrixWorld()
 }
 
+async function modelOf(url: string): Promise<THREE.Object3D> {
+  if (!url.split('?')[0]!.endsWith(MATERIAL_EXTENSION)) return (await loadGltf(url)).scene
+  const sphere = new THREE.SphereGeometry(1, 48, 32)
+  return new THREE.Mesh(sphere, fitMaterial(await loadMaterial(url), sphere))
+}
+
 async function takePicture(url: string): Promise<string> {
   const { renderer, scene, camera } = openStudio()
-  const model = (await loadGltf(url)).scene
+  const model = await modelOf(url)
   try {
     const box = new THREE.Box3().setFromObject(model)
     if (box.isEmpty()) throw new Error(`${url} has nothing to show`)

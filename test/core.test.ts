@@ -18,7 +18,7 @@ import {
   setEnvironment,
   setFolderColor,
   sunDirection,
-  setMaterialColor,
+  setMaterial,
   setProperty,
   setTransforms,
   turnSun,
@@ -205,13 +205,13 @@ describe('lights and material colours', () => {
 
   it('sets, validates and clears a material colour', () => {
     const { level, id } = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0])
-    const painted = setMaterialColor(level, id, 'Wood', '#aa5500')
+    const painted = setMaterial(level, id, 'Wood', '#aa5500')
     expect(painted.objects[0]!.materials).toEqual({ Wood: '#aa5500' })
     expect(validateLevel(painted, catalog)).toEqual([])
-    expect(setMaterialColor(painted, id, 'Wood', null).objects[0]!.materials).toBeUndefined()
-    expect(() => setMaterialColor(level, id, 'Wood', 'red')).toThrow(/#rrggbb/)
+    expect(setMaterial(painted, id, 'Wood', null).objects[0]!.materials).toBeUndefined()
+    expect(() => setMaterial(level, id, 'Wood', 'red')).toThrow(/#rrggbb/)
     const broken = { ...painted, objects: [{ ...painted.objects[0]!, materials: { Wood: 'red' } }] }
-    expect(validateLevel(broken, catalog)).toEqual(['objects[0]: material "Wood" must be a #rrggbb color'])
+    expect(validateLevel(broken, catalog)).toEqual(['objects[0]: material "Wood" must be a #rrggbb color or a .material.glb file'])
   })
 
   it('checks the level name', () => {
@@ -260,6 +260,21 @@ describe('content folders', () => {
     expect(level.objects.map((o) => o.id)).toEqual(['lamp_1'])
     expect(level.folderColors).toEqual({ 'ed/PropsB': '#00ff00' })
     expect(removeContent(level, 'ed/PropsB').folderColors).toBeUndefined()
+  })
+
+  it('follows a renamed material and forgets a deleted one', () => {
+    const file = 'level-editor/farm/Materials/Wood.material.glb'
+    const level = {
+      ...emptyLevel(),
+      terrain: { kind: 'gltf' as const, path: 'level-editor/farm/Meshes/Ground.glb', materials: { Grass: file } },
+      objects: [{ id: 'a', type: 'crate', position: [0, 0, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], scale: [1, 1, 1] as [number, number, number], properties: {}, materials: { Wood: file, Iron: '#112233' } }],
+    }
+    const moved = moveContent(level, file, 'level-editor/Oak.material.glb')
+    expect(moved.objects[0]!.materials).toEqual({ Wood: 'level-editor/Oak.material.glb', Iron: '#112233' })
+    expect(moved.terrain).toMatchObject({ materials: { Grass: 'level-editor/Oak.material.glb' } })
+    const removed = removeContent(level, file)
+    expect(removed.objects[0]!.materials).toEqual({ Iron: '#112233' })
+    expect(removed.terrain).toEqual({ kind: 'gltf', path: 'level-editor/farm/Meshes/Ground.glb' })
   })
 
   it('keeps the terrain linked to its file, and drops it with its folder', () => {

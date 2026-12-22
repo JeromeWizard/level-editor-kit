@@ -9,6 +9,7 @@ import { findType, isLight, isShape } from '../core/level.js'
 import { createEnvironment, type EnvironmentView } from './environment.js'
 import { loadGltf } from './gltf.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
+import { materialSlotsOf, SharedMaterials, slotOfHit } from './materials.js'
 import { createPlacementGhost, DEFAULT_GHOST_COLOR } from './placementGhost.js'
 import { createShape, shapeGeometry } from './shapes.js'
 import { createSky, HORIZON } from './sky.js'
@@ -179,35 +180,6 @@ function place(target: THREE.Object3D, object: LevelObject): void {
   target.getObjectByName(LIGHT_PREVIEW)?.scale.setScalar(1 / Math.cbrt(Math.abs(object.scale[0] * object.scale[1] * object.scale[2])))
 }
 
-function paint(model: THREE.Object3D, colors: Record<string, string>): void {
-  const copies = new Map<THREE.Material, THREE.Material>()
-  model.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return
-    const swap = (material: THREE.Material): THREE.Material => {
-      const color = colors[material.name]
-      if (color === undefined || !('color' in material) || !(material.color instanceof THREE.Color)) return material
-      let copy = copies.get(material)
-      if (!copy) {
-        copy = material.clone()
-        ;(copy as THREE.MeshStandardMaterial).color.set(color)
-        copy.userData.ownMaterial = true
-        copies.set(material, copy)
-      }
-      return copy
-    }
-    node.material = Array.isArray(node.material) ? node.material.map(swap) : swap(node.material)
-  })
-}
-
-export function materialSlotsOf(object: THREE.Object3D): string[] {
-  const names = new Set<string>()
-  object.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return
-    for (const material of Array.isArray(node.material) ? node.material : [node.material]) if (material.name) names.add(material.name)
-  })
-  return [...names].sort()
-}
-
 function releaseObject(object: THREE.Object3D): void {
   object.removeFromParent()
   object.traverse((node) => {
@@ -224,6 +196,7 @@ export function disposeTree(object: THREE.Object3D): void {
     if (!(node instanceof THREE.Mesh)) return
     node.geometry.dispose()
     for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      if (material.userData.shared) continue
       for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose()
       material.dispose()
     }
@@ -253,6 +226,9 @@ export class EditorScene {
   private grid: THREE.GridHelper | null = null
   private mapToken = 0
   private terrainHidden = false
+  private terrainMaterials: Record<string, string> = {}
+  urlOf: (path: string) => string = (path) => path
+  readonly materials = new SharedMaterials((path) => this.urlOf(path))
   private readonly floor = createFloor()
   private sunShadowArea = ''
   private readonly defaultSky = new THREE.HemisphereLight(0xd6e8ff, 0x9a9484)
@@ -365,6 +341,20 @@ export class EditorScene {
     }
     if (token !== this.mapToken) return disposeTree(object)
     this.showGround(object, bounds, map.gridSize)
+    await this.setTerrainMaterials(this.terrainMaterials)
+  }
+
+  async setTerrainMaterials(materials: Record<string, string>): Promise<void> {
+    this.terrainMaterials = materials
+    if (this.backdrop) await this.applyMaterials(this.backdrop, materials)
+  }
+
+  private async applyMaterials(object: THREE.Object3D, materials: Record<string, string>): Promise<void> {
+    try {
+      await this.materials.apply(object, materials)
+    } catch (error) {
+      this.onError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   private showGround(backdrop: THREE.Object3D | null, bounds: Bounds | null, cell = 1): void {
@@ -470,12 +460,12 @@ export class EditorScene {
     if (isLight(object.type)) return createLight(object)
     if (isShape(object.type)) {
       const shape = createShape(object.type)
-      if (object.materials) paint(shape, object.materials)
+      if (object.materials) await this.applyMaterials(shape, object.materials)
       return shape
     }
     const url = findType(this.catalog, object.type).model
     const model = cloneModel(await this.model(url))
-    if (object.materials) paint(model, object.materials)
+    if (object.materials) await this.applyMaterials(model, object.materials)
     return model
   }
 
@@ -696,6 +686,19 @@ export class EditorScene {
     const rect = this.renderer.domElement.getBoundingClientRect()
     const ndc = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1)
     this.raycaster.setFromCamera(ndc, this.camera)
+  }
+
+  slotUnder(event: MouseEvent): { id: string | null; slot: string } | null {
+    this.setRay(event)
+    const targets = this.backdrop && !this.terrainHidden ? [this.propsRoot, this.backdrop] : [this.propsRoot]
+    for (const hit of this.raycaster.intersectObjects(targets, true)) {
+      if (!(hit.object instanceof THREE.Mesh)) continue
+      let node: THREE.Object3D | null = hit.object
+      while (node && node !== this.backdrop && node.userData.levelObjectId === undefined) node = node.parent
+      if (!node || node.userData.light || this.hiddenIds.has(node.userData.levelObjectId as string)) continue
+      return { id: node === this.backdrop ? null : (node.userData.levelObjectId as string), slot: slotOfHit(hit) }
+    }
+    return null
   }
 
   private pickObject(event: MouseEvent): string | null {
@@ -1125,6 +1128,7 @@ export class EditorScene {
     this.grid?.dispose()
     disposeTree(this.floor)
     for (const model of this.models.values()) void model.then(disposeTree, () => {})
+    this.materials.dispose()
     this.envMap.dispose()
     this.environment?.dispose()
     this.defaultBackground.dispose()

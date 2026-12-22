@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { folderOf, isWithin, LEVEL_EXTENSION, levelName, movedPath, nameOf } from '../../core/content.js'
+import { folderOf, isWithin, LEVEL_EXTENSION, levelName, MATERIAL_EXTENSION, movedPath, nameOf } from '../../core/content.js'
 import { nameProblem } from '../names'
 import UiIcon from '../ui/UiIcon.vue'
 import { TYPE_ICONS, type UiIconName } from '../ui/icons'
@@ -14,7 +14,7 @@ export interface ContentEntry {
   label: string
   preview: string | null
   model: string
-  kind: 'model' | 'shape' | 'light'
+  kind: 'model' | 'material' | 'texture' | 'shape' | 'light'
 }
 
 type Kind = 'level' | ContentEntry['kind']
@@ -22,6 +22,8 @@ type Kind = 'level' | ContentEntry['kind']
 const KINDS: Array<{ kind: Kind; label: string; icon: UiIconName }> = [
   { kind: 'level', label: 'Levels', icon: 'level' },
   { kind: 'model', label: '3D models', icon: 'box' },
+  { kind: 'material', label: 'Materials', icon: 'material' },
+  { kind: 'texture', label: 'Textures', icon: 'texture' },
   { kind: 'shape', label: 'Shapes', icon: 'sphere' },
   { kind: 'light', label: 'Lights', icon: 'bulb' },
 ]
@@ -152,7 +154,7 @@ const nameError = computed(() => {
 const removal = computed(() => {
   const open = dialog.value
   if (open?.kind !== 'remove' || isFile(open.path)) return null
-  return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, levels: props.levels.filter((l) => isWithin(l, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
+  return { path: open.path, models: props.entries.filter((e) => e.kind === 'model' && isWithin(e.folder, open.path)).length, levels: props.levels.filter((l) => isWithin(l, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
 })
 
 function isLevel(path: string): boolean {
@@ -164,11 +166,19 @@ function isFile(path: string): boolean {
 }
 
 function extensionOf(path: string): string {
-  return isLevel(path) ? LEVEL_EXTENSION : isFile(path) ? path.slice(path.lastIndexOf('.')) : ''
+  return isLevel(path) ? LEVEL_EXTENSION : isMaterial(path) ? MATERIAL_EXTENSION : isFile(path) ? path.slice(path.lastIndexOf('.')) : ''
 }
 
 function labelOf(path: string): string {
   return nameOf(path).slice(0, nameOf(path).length - extensionOf(path).length)
+}
+
+function isMaterial(path: string): boolean {
+  return props.entries.some((e) => e.id === path && e.kind === 'material')
+}
+
+function isTexture(path: string): boolean {
+  return props.entries.some((e) => e.id === path && e.kind === 'texture')
 }
 
 function isDisk(path: string): boolean {
@@ -375,9 +385,9 @@ function dropOn(folder: string): void {
           :title="entry.label"
           draggable="true"
           :class="['flex flex-col items-center gap-1 rounded-xl border-2 p-1.5 text-[11px] font-bold', armedId === entry.id ? 'border-sun bg-sun/10' : 'border-transparent bg-ink-950/50 hover:border-ink-500']"
-          @click="emit('pick', entry.id)"
+          @click="entry.kind !== 'texture' && emit('pick', entry.id)"
           @contextmenu.prevent="isDisk(entry.id) && openMenu($event, entry.id)"
-          @dragstart="startDrag($event, entry.id, entry.id)"
+          @dragstart="startDrag($event, entry.id, entry.kind === 'texture' ? null : entry.id)"
           @dragend="endDrag"
         >
           <img v-if="entry.preview" :src="entry.preview" alt="" draggable="false" class="aspect-square w-full rounded-lg bg-ink-800 object-contain" loading="lazy" />
@@ -427,7 +437,8 @@ function dropOn(folder: string): void {
       <p v-if="!isLevel(dialog.path)" class="m-0">The file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back.</p>
       <p v-if="usedIn(dialog.path)" class="m-0 font-bold text-red-400">Objects of this level that use it are removed too: {{ usedIn(dialog.path) }}.</p>
       <p v-if="terrainPath === dialog.path" class="m-0 font-bold text-red-400">It is the terrain of this level: it is removed too.</p>
-      <p v-if="!isLevel(dialog.path)" class="m-0">Other levels that use it will no longer open.</p>
+      <p v-if="isMaterial(dialog.path)" class="m-0">Objects that use it go back to the material of their model.</p>
+      <p v-else-if="!isLevel(dialog.path) && !isTexture(dialog.path)" class="m-0">Other levels that use it will no longer open.</p>
       <p v-if="isLevel(dialog.path)" class="m-0">The level file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back. The models stay.</p>
       <p v-if="openLevel === dialog.path" class="m-0 font-bold text-red-400">This level is open: it stays on screen until you open another one.</p>
     </EditorDialog>

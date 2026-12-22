@@ -4,6 +4,8 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 const MODEL = /\.(glb|gltf)$/i
 const MAP = /\.(glb|gltf|png|jpe?g|webp)$/i
 const LEVEL = /[^/]\.level\.json$/
+const MATERIAL = /[^/]\.material\.glb$/i
+const IMAGE = /\.(png|jpe?g|webp)$/i
 const MAPS_FOLDER = 'Maps'
 const FORBIDDEN = /[\\<>:"|?*\u0000-\u001f]/
 
@@ -44,6 +46,8 @@ export function openContent(directory) {
     const folders = []
     const models = []
     const levels = []
+    const materials = []
+    const textures = []
     const versions = {}
     const visit = (directoryPath, path) => {
       folders.push(path)
@@ -51,15 +55,16 @@ export function openContent(directory) {
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue
         if (entry.isDirectory()) visit(join(directoryPath, entry.name), `${path}/${entry.name}`)
-        else if (entry.isFile() && MODEL.test(entry.name)) {
-          const model = `${path}/${entry.name}`
-          models.push(model)
-          versions[model] = statSync(join(directoryPath, entry.name)).mtimeMs
-        } else if (entry.isFile() && LEVEL.test(entry.name)) levels.push(`${path}/${entry.name}`)
+        else if (entry.isFile()) {
+          const file = `${path}/${entry.name}`
+          const list = LEVEL.test(entry.name) ? levels : MATERIAL.test(entry.name) ? materials : MODEL.test(entry.name) ? models : IMAGE.test(entry.name) ? textures : null
+          list?.push(file)
+          if (list && list !== levels) versions[file] = statSync(join(directoryPath, entry.name)).mtimeMs
+        }
       }
     }
     visit(root, name)
-    return { root: name, folders, models, levels, versions }
+    return { root: name, folders, models, levels, materials, textures, versions }
   }
 
   function create(path) {
@@ -106,9 +111,9 @@ export function openContent(directory) {
     }
   }
 
-  function addModel(path, bytes) {
+  function addFile(path, bytes) {
     const target = locateChild(path)
-    if (!MODEL.test(path)) throw new Error('A model is a .glb or .gltf file')
+    if (!MAP.test(path)) throw new Error('Content files are .glb, .gltf, .png, .jpg or .webp')
     writeFileSync(target, bytes, { flag: 'wx' })
     return path
   }
@@ -129,15 +134,27 @@ export function openContent(directory) {
     const target = locateLevel(path)
     if (isNew && existsSync(target)) throw new Error(`"${path}" already exists`)
     JSON.parse(bytes.toString('utf8'))
+    replaceFile(target, bytes)
+    return path
+  }
+
+  function saveMaterial(path, bytes) {
+    const target = locateChild(path)
+    if (!MATERIAL.test(path) || !existsSync(target)) throw new Error(`"${path}" is not a material`)
+    if (bytes.toString('latin1', 0, 4) !== 'glTF') throw new Error('A material is a .glb file')
+    replaceFile(target, bytes)
+    return path
+  }
+
+  function replaceFile(target, bytes) {
     const draft = join(dirname(target), `.${basename(target)}.tmp`)
     writeFileSync(draft, bytes)
     renameSync(draft, target)
-    return path
   }
 
   function removeFile(path) {
     const target = locateChild(path)
-    if (!(MODEL.test(path) || LEVEL.test(path)) || !existsSync(target) || !statSync(target).isFile()) throw new Error(`"${path}" is not a model or a level`)
+    if (!(MAP.test(path) || LEVEL.test(path)) || !existsSync(target) || !statSync(target).isFile()) throw new Error(`"${path}" is not a file of the content folder`)
     rmSync(target)
   }
 
@@ -147,5 +164,5 @@ export function openContent(directory) {
     rmSync(target, { recursive: true })
   }
 
-  return { root, name, list, create, move, addMap, addModel, readLevel, saveLevel, removeFile, removeFolder }
+  return { root, name, list, create, move, addMap, addFile, saveMaterial, readLevel, saveLevel, removeFile, removeFolder }
 }

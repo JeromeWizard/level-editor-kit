@@ -112,7 +112,8 @@ export default function levelEditor({ folder = 'level-editor' } = {}) {
         }
       }
       server.middlewares.use(`${ENDPOINT}/maps`, receiveFile((query, bytes) => content.addMap(query.get('name'), bytes)))
-      server.middlewares.use(`${ENDPOINT}/models`, receiveFile((query, bytes) => content.addModel(query.get('path'), bytes)))
+      server.middlewares.use(`${ENDPOINT}/files`, receiveFile((query, bytes) => content.addFile(query.get('path'), bytes)))
+      server.middlewares.use(`${ENDPOINT}/materials`, receiveFile((query, bytes) => content.saveMaterial(query.get('path'), bytes)))
 
       const receiveLevel = receiveFile((query, bytes) => content.saveLevel(query.get('path'), bytes, query.has('new')))
       server.middlewares.use(`${ENDPOINT}/levels`, (request, response) => {

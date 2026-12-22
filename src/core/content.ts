@@ -6,6 +6,8 @@ export interface ContentListing {
   folders: string[]
   models: string[]
   levels?: string[]
+  materials?: string[]
+  textures?: string[]
   versions?: Record<string, number>
 }
 
@@ -15,7 +17,8 @@ export interface ContentAdapter {
   move(from: string, to: string): Promise<void>
   removeFolder(path: string): Promise<void>
   addMap?(file: File): Promise<string>
-  addModel?(path: string, file: Blob): Promise<void>
+  addFile?(path: string, file: Blob): Promise<void>
+  saveMaterial?(path: string, file: Blob): Promise<void>
   readLevel?(path: string): Promise<unknown>
   createLevel?(path: string, level: Level): Promise<void>
   saveLevel?(path: string, level: Level): Promise<void>
@@ -24,6 +27,7 @@ export interface ContentAdapter {
 }
 
 export const LEVEL_EXTENSION = '.level.json'
+export const MATERIAL_EXTENSION = '.material.glb'
 
 const ENDPOINT = '/__level-editor'
 
@@ -50,8 +54,11 @@ export function projectContent(): ContentAdapter {
     async addMap(file) {
       return (await upload(`maps?name=${encodeURIComponent(file.name)}`, file)).path
     },
-    async addModel(path, file) {
-      await upload(`models?path=${encodeURIComponent(path)}`, file)
+    async addFile(path, file) {
+      await upload(`files?path=${encodeURIComponent(path)}`, file)
+    },
+    async saveMaterial(path, file) {
+      await upload(`materials?path=${encodeURIComponent(path)}`, file)
     },
     readLevel: (path) => call<unknown>(`levels?path=${encodeURIComponent(path)}`),
     async createLevel(path, level) {
@@ -79,6 +86,10 @@ export function nameOf(path: string): string {
 
 export function levelName(path: string): string {
   return nameOf(path).slice(0, -LEVEL_EXTENSION.length)
+}
+
+export function materialName(path: string): string {
+  return nameOf(path).slice(0, -MATERIAL_EXTENSION.length)
 }
 
 export function isWithin(path: string, folder: string): boolean {
@@ -113,19 +124,31 @@ export function setFolderColor(level: Level, folder: string, color: string | nul
 }
 
 export function moveObjectTypes(objects: readonly LevelObject[], from: string, to: string): LevelObject[] {
-  return objects.map((o) => ({ ...o, type: movedPath(o.type, from, to) }))
+  return objects.map((o) => ({ ...o, type: movedPath(o.type, from, to), ...(o.materials && { materials: moveMaterials(o.materials, from, to) }) }))
+}
+
+function moveMaterials(materials: Record<string, string>, from: string, to: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(materials).map(([slot, value]) => [slot, movedPath(value, from, to)]))
+}
+
+function withoutMaterials<T extends { materials?: Record<string, string> }>(owner: T, folder: string): T {
+  const { materials, ...rest } = owner
+  const kept = Object.entries(materials ?? {}).filter(([, value]) => !isWithin(value, folder))
+  return (kept.length ? { ...rest, materials: Object.fromEntries(kept) } : rest) as T
 }
 
 export function moveContent(level: Level, from: string, to: string): Level {
   const colors = Object.entries(level.folderColors ?? {}).map(([path, color]): [string, string] => [movedPath(path, from, to), color])
   const moved: Level = { ...level, objects: moveObjectTypes(level.objects, from, to) }
   if (level.terrain) moved.terrain = { ...level.terrain, path: movedPath(level.terrain.path, from, to) }
+  if (moved.terrain?.kind === 'gltf' && moved.terrain.materials) moved.terrain.materials = moveMaterials(moved.terrain.materials, from, to)
   return withFolderColors(moved, colors)
 }
 
 export function removeContent(level: Level, folder: string): Level {
   const colors = Object.entries(level.folderColors ?? {}).filter(([path]) => !isWithin(path, folder))
-  const kept: Level = { ...level, objects: level.objects.filter((o) => !isWithin(o.type, folder)) }
+  const kept: Level = { ...level, objects: level.objects.filter((o) => !isWithin(o.type, folder)).map((o) => withoutMaterials(o, folder)) }
   if (level.terrain && isWithin(level.terrain.path, folder)) kept.terrain = null
+  else if (level.terrain?.kind === 'gltf') kept.terrain = withoutMaterials(level.terrain, folder)
   return withFolderColors(kept, colors)
 }

@@ -72,7 +72,7 @@ The dev server creates `public/level-editor/` when it starts. In the content bro
   the `.gltf` itself has to change.
 - **+** or right click on a folder: new folder. Right click also renames, deletes and colours it.
 - Right click on a model renames or deletes it. Deleting a `.gltf` leaves the separate files it uses.
-- The funnel next to Search shows only levels, 3D models, shapes or lights, from the folder and its subfolders.
+- The funnel next to Search shows only levels, 3D models, materials, textures, shapes or lights, from the folder and its subfolders.
 - Drag a model or a folder onto another folder to move it.
 
 **These actions change the real files.** Deleting a folder or a model erases it from the disk, and undo cannot bring them
@@ -185,6 +185,36 @@ The Details panel lists the material slots of the selected model by material nam
 it; the level stores it in `materials` (`{ "Wood": "#a31b1b" }`). Name the materials of your models so the slots read
 well.
 
+### Material files
+
+**Load map…** also takes the materials out of a map, as `.material.glb` files: a glTF file that holds one material and
+its textures. Every object of the new level that uses a material points to its file.
+
+- Click a material in Content to edit its colour, glow, roughness, metal and opacity. All the objects that use it change
+  at once, in every level. **The file is written as you edit, and undo does not bring it back**: **Reset** does, until
+  you close the panel.
+- The colour tints the texture. Untick **Texture** to see the plain colour; the texture stays in the file.
+- Drag a material onto an object or the terrain to replace the material of that part, or pick it in the Details panel.
+  **Of the model** there goes back to the material inside the model. Undo works for these.
+- A model placed from `Meshes/` uses the file in the `Materials/` folder beside it that has the name of its slot. If you
+  rename that file, the levels follow, but models you place later use the material inside the model.
+- Right click renames or deletes a material. Objects that used a deleted one go back to the material of their model.
+
+A slot in `materials` then holds a path instead of a colour. Show the same materials in your game; this entry does not
+load the editor:
+
+```ts
+import { SharedMaterials } from 'level-editor-kit/materials'
+import { contentUrl } from 'level-editor-kit/core'
+
+const materials = new SharedMaterials((path) => contentUrl('/', path))
+if (object.materials) await materials.apply(model, object.materials)            // for each object of the level
+if (level.terrain?.materials) await materials.apply(terrain, level.terrain.materials)
+```
+
+`apply` handles colours too. A custom `ContentAdapter` supports material files with `materials` and `textures` in its
+listing and `saveMaterial(path, file)`.
+
 ## Load a map
 
 ```ts
@@ -207,9 +237,9 @@ editor.map = {
   height 0. Undo brings the terrain back.
 - **Load map…** picks a `.glb`, a `.gltf` or an image to read as a heightmap, and makes a new level from it. This needs
   `editor.content`; a custom `ContentAdapter` supports it with `addMap(file)` and the level methods below, and
-  `addModel(path, file)` to separate the elements.
-- A 3D map is separated: Content gets a folder named after the file, with one `.glb` for each top element of the map.
-  The new level is in that folder. Each element is placed where it was and listed in the outliner. The widest one becomes the terrain. Copies of the same
+  `addFile(path, file)` to separate the elements.
+- A 3D map is separated: Content gets a folder named after the file, with the new level, `Meshes/` (one `.glb` for
+  each top element of the map), `Materials/` and `Others/` (copies of its textures, to look at or reuse). Each element is placed where it was and listed in the outliner. The widest one becomes the terrain. Copies of the same
   mesh share one file. Names and grouping come from the author of the map. Lights, cameras and animations are left out.
 - A map stays in one piece, in `public/level-editor/Maps/`, if it holds a single element, a skeleton, more than 2000
   elements, or would weigh more than 256 MB once separated. So does a heightmap. The editor says why.
@@ -253,11 +283,12 @@ With `editor.content`, each level is a `.level.json` file in the content folder,
 - Right click on a folder, then **New level**, for an empty one. **Load map…** makes one from your map.
 - Right click on a level renames or deletes it. Drag it onto a folder to move it. Deleting cannot be undone.
 - **Save** writes the file of the open level, which has a green frame. A level that has no file yet asks for a name.
-- The editor opens the last level again when it starts, in the same browser.
+- The editor opens the last level again when it starts, in the same browser. A content folder without any level gets
+  `Default.level.json`, so the first level is always there to come back to.
 
 A custom `ContentAdapter` supports this with `levels` in its listing, `readLevel(path)`, `createLevel(path, level)`,
-which must refuse an existing file, `saveLevel(path, level)` and `removeFile(path)`, which also deletes models. The storage adapter is then only read, when no level
-was opened before.
+which must refuse an existing file, `saveLevel(path, level)` and `removeFile(path)`, which also deletes models. The storage adapter is then only read, to fill
+the default level when it is created.
 
 ### Storage adapter
 

@@ -1,4 +1,5 @@
 export * from './environment.js'
 export * from './map.js'
+export { materialSlotsOf, SharedMaterials } from './materials.js'
 export * from './scene.js'
 export * from './shapes.js'

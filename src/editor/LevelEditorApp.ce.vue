@@ -7,6 +7,7 @@ import EditorDetails from './components/EditorDetails.vue'
 import EditorEnvironment from './components/EditorEnvironment.vue'
 import EditorKeys from './components/EditorKeys.vue'
 import EditorLevelDialog from './components/EditorLevelDialog.vue'
+import EditorMaterial from './components/EditorMaterial.vue'
 import EditorMapDialog, { type HeightmapSize } from './components/EditorMapDialog.vue'
 import EditorOutliner from './components/EditorOutliner.vue'
 import EditorQuickAdd from './components/EditorQuickAdd.vue'
@@ -17,12 +18,13 @@ import { typedLetter } from './shortcut'
 import { disposeTree, EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
 import { loadGltf } from '../three/gltf.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from '../three/map.js'
+import { readLook, writeLook, type MaterialLook } from '../three/materials.js'
 import { freeName, splitMap, type SplitMap } from '../three/splitMap.js'
 import type { Catalog, Level, LevelEnvironment, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
 import { ENVIRONMENT_PRESETS, setEnvironment, turnSun } from '../core/environment.js'
 import type { StorageAdapter } from '../core/storage.js'
-import { contentTypes, contentUrl, folderOf, isWithin, LEVEL_EXTENSION, levelName, moveContent, movedPath, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
-import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, setTransforms, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
+import { contentTypes, contentUrl, folderOf, isWithin, LEVEL_EXTENSION, levelName, MATERIAL_EXTENSION, materialName, moveContent, movedPath, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
+import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, setMaterial, setTransforms, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
 
 export interface EditorApi {
   getLevel(): Level
@@ -40,6 +42,10 @@ const host = useHost() as (HTMLElement & { attach?(api: EditorApi): void }) | nu
 
 const HISTORY_LIMIT = 100
 const LIGHT_HEIGHT = 3.2
+const MESHES_FOLDER = 'Meshes'
+const MATERIALS_FOLDER = 'Materials'
+const OTHERS_FOLDER = 'Others'
+const DEFAULT_LEVEL = 'Default'
 const GIZMO_MODES: Array<{ mode: GizmoMode; icon: UiIconName; label: string; key: string; keyLabel: string }> = [
   { mode: 'select', icon: 'hand', label: 'Select', key: 'KeyQ', keyLabel: 'Q, A on AZERTY' },
   { mode: 'translate', icon: 'walk', label: 'Move', key: 'KeyW', keyLabel: 'W, Z on AZERTY' },
@@ -66,6 +72,7 @@ const loadBlocked = ref(false)
 const LAST_LEVEL_KEY = 'level-editor-kit.level.v1'
 const levelPath = ref<string | null>(null)
 const levelToOpen = ref<string | null>(null)
+const openedMaterial = shallowRef<{ path: string; bytes: Uint8Array; look: MaterialLook; original: MaterialLook } | null>(null)
 const naming = ref<{ folder: string; isEmpty: boolean } | null>(null)
 const armedId = ref<string | null>(null)
 const level = ref<Level>(emptyLevel())
@@ -161,6 +168,8 @@ let commitTimer: ReturnType<typeof setTimeout> | null = null
 
 watch([editor, () => level.value.objects], ([scene, objects]) => scene?.syncObjects(objects), { deep: true })
 watch([editor, selectedIds], ([scene, ids]) => scene?.select(ids))
+watch([editor, () => JSON.stringify(terrainMaterials())], ([scene]) => void scene?.setTerrainMaterials(terrainMaterials()))
+watch(selectedIds, () => closeMaterial())
 watch([editor, terrainHidden], ([scene, hidden]) => scene?.setTerrainHidden(hidden))
 watch([editor, () => level.value.environment], ([scene, environment]) => scene?.setEnvironment(environment ?? null))
 watch([editor, hiddenIds], ([scene, ids]) => scene?.setHidden(ids))
@@ -178,16 +187,30 @@ function typeOf(object: LevelObject): string {
   return active.value ? nameOf(findType(active.value, object.type).category) : ''
 }
 
-const entries = computed<ContentEntry[]>(() =>
-  (active.value ? [...(listing.value ? contentTypes(listing.value) : []), ...sourceCatalog!.types, ...SHAPE_TYPES, ...LIGHT_TYPES] : []).map((type) => ({
+function fileUrl(path: string): string {
+  return contentUrl(listing.value?.base ?? '/', path, listing.value?.versions?.[path])
+}
+
+const materialEntries = computed<ContentEntry[]>(() =>
+  (listing.value?.materials ?? []).map((path) => ({ id: path, folder: folderOf(path), label: materialName(path), preview: null, model: fileUrl(path), kind: 'material' })),
+)
+
+const textureEntries = computed<ContentEntry[]>(() =>
+  (listing.value?.textures ?? []).map((path) => ({ id: path, folder: folderOf(path), label: nameOf(path), preview: fileUrl(path), model: '', kind: 'texture' })),
+)
+
+const entries = computed<ContentEntry[]>(() => [
+  ...materialEntries.value,
+  ...textureEntries.value,
+  ...(active.value ? [...(listing.value ? contentTypes(listing.value) : []), ...sourceCatalog!.types, ...SHAPE_TYPES, ...LIGHT_TYPES] : []).map((type) => ({
     id: type.id,
     folder: type.group && type.group !== type.category ? `${type.category}/${type.group}` : type.category,
     label: type.label,
     preview: type.thumbnail ?? null,
     model: type.model,
-    kind: isLight(type.id) ? 'light' : type.model ? 'model' : 'shape',
+    kind: isLight(type.id) ? ('light' as const) : type.model ? ('model' as const) : ('shape' as const),
   })),
-)
+])
 
 function emitEvent(name: string, detail: unknown): void {
   host?.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }))
@@ -469,13 +492,110 @@ function refuseLight(typeId: string): boolean {
   return true
 }
 
+function terrainMaterials(): Record<string, string> {
+  const { terrain: own } = level.value
+  return own?.kind === 'gltf' ? (own.materials ?? {}) : {}
+}
+
+const MATERIAL_SAVE_DELAY = 400
+let materialTimer: ReturnType<typeof setTimeout> | null = null
+let materialSaving: Promise<void> = Promise.resolve()
+const ownMaterialSaves = new Map<string, { needsReload: boolean }>()
+
+function materialUses(path: string): number {
+  return level.value.objects.filter((p) => Object.values(p.materials ?? {}).includes(path)).length
+}
+
+async function openMaterial(path: string): Promise<void> {
+  await flushMaterial()
+  try {
+    const response = await fetch(fileUrl(path))
+    if (!response.ok) throw new Error(`the server answered ${response.status}`)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    const look = readLook(bytes)
+    openedMaterial.value = { path, bytes, look, original: look }
+  } catch (error) {
+    fail(new Error(`${materialName(path)} could not be opened: ${errorText(error)}`))
+  }
+}
+
+function closeMaterial(): void {
+  void flushMaterial()
+  openedMaterial.value = null
+}
+
+function editMaterial(look: MaterialLook): void {
+  if (!openedMaterial.value) return
+  openedMaterial.value = { ...openedMaterial.value, look }
+  editor.value?.materials.preview(openedMaterial.value.path, look)
+  if (materialTimer) clearTimeout(materialTimer)
+  materialTimer = setTimeout(() => void flushMaterial().then(() => refreshContent()).catch(fail), MATERIAL_SAVE_DELAY)
+}
+
+function flushMaterial(): Promise<void> {
+  if (materialTimer && openedMaterial.value) {
+    clearTimeout(materialTimer)
+    materialTimer = null
+    const { path, bytes, look } = openedMaterial.value
+    materialSaving = materialSaving.then(async () => {
+      ownMaterialSaves.set(path, { needsReload: look.textured === true })
+      try {
+        await props.content!.saveMaterial!(path, new Blob([writeLook(bytes, look)]))
+      } catch (error) {
+        ownMaterialSaves.delete(path)
+        fail(new Error(`${materialName(path)} was not saved: ${errorText(error)}`))
+      }
+    })
+  }
+  return materialSaving
+}
+
+function followMaterials(before: ContentListing | null, next: ContentListing): void {
+  const opened = openedMaterial.value?.path
+  if (opened && !next.materials?.includes(opened)) openedMaterial.value = null
+  for (const path of next.materials ?? []) {
+    if (!before || before.versions?.[path] === next.versions?.[path]) continue
+    const own = ownMaterialSaves.get(path)
+    ownMaterialSaves.delete(path)
+    if (own?.needsReload !== false) void reloadMaterial(path)
+    if (!own && path === opened) void openMaterial(path)
+  }
+}
+
+async function reloadMaterial(path: string): Promise<void> {
+  try {
+    await editor.value?.materials.refresh(path)
+    if (openedMaterial.value?.path === path) editor.value?.materials.preview(path, openedMaterial.value.look)
+  } catch (error) {
+    fail(error)
+  }
+}
+
+function linkOwnMaterials(id: string, slots: string[]): void {
+  const object = level.value.objects.find((p) => p.id === id)
+  if (!object || object.materials) return
+  const folder = `${folderOf(folderOf(object.type))}/${MATERIALS_FOLDER}`
+  const links = slots.map((slot) => [slot, `${folder}/${slot}${MATERIAL_EXTENSION}`] as const).filter(([, path]) => listing.value?.materials?.includes(path))
+  if (links.length) replaceObject({ ...object, materials: Object.fromEntries(links) })
+}
+
+function applyMaterial(path: string, { id, slot }: { id: string | null; slot: string }): void {
+  if (!slot) return fail(new Error('This part has no named material: name it in your 3D software to change it here.'))
+  if (id !== null) level.value = setMaterial(level.value, id, slot, path)
+  else if (level.value.terrain?.kind === 'gltf') level.value = { ...level.value, terrain: { ...level.value.terrain, materials: { ...level.value.terrain.materials, [slot]: path } } }
+  else return fail(new Error('Only a 3D terrain that comes with the level can take a material.'))
+  status.value = { kind: 'ok', text: `${materialName(path)} replaces ${slot} on ${id ?? 'the terrain'}.` }
+}
+
 function usedIn(folder: string): number {
   return level.value.objects.filter((p) => isWithin(p.type, folder)).length
 }
 
 async function refreshContent(beforeCheck?: () => void): Promise<void> {
+  const before = listing.value
   const next = await props.content!.list()
   listing.value = next
+  followMaterials(before, next)
   const types = contentTypes(next)
   for (const type of types) knownTypes.set(type.id, type)
   active.value = markRaw({ types: [...sourceCatalog!.types, ...knownTypes.values()] })
@@ -496,6 +616,7 @@ async function changeContent(change: (content: ContentAdapter) => Promise<void>,
   commitHistory()
   status.value = null
   try {
+    await flushMaterial()
     await change(props.content)
     await refreshContent(afterwards)
     return true
@@ -608,12 +729,17 @@ async function addMapFolder(content: ContentAdapter, fileName: string, map: Spli
   const { root, folders } = await content.list()
   const taken = new Set(folders.filter((path) => folderOf(path) === root).map((path) => nameOf(path).toLowerCase()))
   const folder = `${root}/${freeName(fileName.replace(/\.(glb|gltf)$/i, ''), taken)}`
-  const files = [map.terrain, ...map.pieces]
+  const files = [
+    ...[map.terrain, ...map.pieces].map(({ name, file }) => ({ path: `${folder}/${MESHES_FOLDER}/${name}.glb`, file })),
+    ...map.materials.map(({ name, file }) => ({ path: `${folder}/${MATERIALS_FOLDER}/${name}${MATERIAL_EXTENSION}`, file })),
+    ...map.textures.map(({ name, file }) => ({ path: `${folder}/${OTHERS_FOLDER}/${name}`, file })),
+  ]
   await content.createFolder(folder)
   try {
-    for (const [index, { name, file }] of files.entries()) {
+    for (const inside of new Set(files.map(({ path }) => folderOf(path)))) await content.createFolder(inside)
+    for (const [index, { path, file }] of files.entries()) {
       status.value = { kind: 'ok', text: `Separating ${fileName}: ${index + 1} of ${files.length} files…` }
-      await content.addModel!(`${folder}/${name}.glb`, new Blob([file]))
+      await content.addFile!(path, new Blob([file]))
     }
     const path = `${folder}/${nameOf(folder)}${LEVEL_EXTENSION}`
     const { level: created, summary } = levelOfMap(folder, map)
@@ -626,18 +752,21 @@ async function addMapFolder(content: ContentAdapter, fileName: string, map: Spli
 }
 
 function levelOfMap(folder: string, map: SplitMap): { level: Level; summary: string } {
-  const catalog: Catalog = { types: contentTypes({ base: '/', models: map.pieces.map(({ name }) => `${folder}/${name}.glb`) }) }
-  let next: Level = { ...blankLevel(), terrain: { kind: 'gltf', path: `${folder}/${map.terrain.name}.glb`, bounds: map.bounds } }
+  const meshPath = (name: string): string => `${folder}/${MESHES_FOLDER}/${name}.glb`
+  const linksOf = (slots: string[]): { materials?: Record<string, string> } => (slots.length ? { materials: Object.fromEntries(slots.map((slot) => [slot, `${folder}/${MATERIALS_FOLDER}/${slot}${MATERIAL_EXTENSION}`])) } : {})
+  const catalog: Catalog = { types: contentTypes({ base: '/', models: map.pieces.map(({ name }) => meshPath(name)) }) }
+  let next: Level = { ...blankLevel(), terrain: { kind: 'gltf', path: meshPath(map.terrain.name), bounds: map.bounds, ...linksOf(map.terrain.materials) } }
   const transforms: Record<string, Transform> = {}
-  for (const { name, placements } of map.pieces) {
+  for (const { name, placements, materials } of map.pieces) {
     for (const transform of placements) {
-      const added = addObject(next, catalog, `${folder}/${name}.glb`, transform.position)
+      const added = addObject(next, catalog, meshPath(name), transform.position)
       next = added.level
+      Object.assign(next.objects.at(-1)!, linksOf(materials))
       transforms[added.id] = transform
     }
   }
   const skipped = map.withoutShape ? ` Left out, without a shape (lights, cameras, empties): ${map.withoutShape}.` : ''
-  return { level: setTransforms(next, transforms), summary: `Level ${nameOf(folder)} created: ${Object.keys(transforms).length} objects, and ${map.terrain.name} as the terrain.${skipped}` }
+  return { level: setTransforms(next, transforms), summary: `Level ${nameOf(folder)} created: ${Object.keys(transforms).length} objects, ${map.materials.length} materials, and ${map.terrain.name} as the terrain.${skipped}` }
 }
 
 async function addWholeMap(content: ContentAdapter, file: File, heightmap: HeightmapSize | null, reason: string): Promise<{ path: string; summary: string }> {
@@ -655,7 +784,7 @@ async function loadMap(file: File, heightmap: HeightmapSize | null): Promise<voi
   let created: { path: string; summary: string } | null = null
   await changeContent(async (content) => {
     const map = await readMap(file, heightmap)
-    if (map && 'pieces' in map && content.addModel) created = await addMapFolder(content, file.name, map)
+    if (map && 'pieces' in map && content.addFile) created = await addMapFolder(content, file.name, map)
     else created = await addWholeMap(content, file, heightmap, map && 'keptWhole' in map ? ` The map stays in one piece: ${map.keptWhole}.` : '')
   })
   const { path, summary } = (created ?? {}) as { path?: string; summary?: string }
@@ -791,13 +920,21 @@ function pickQuickAdd(typeId: string): void {
   else if (!refuseLight(typeId)) selectedIds.value = [placeType(typeId, point)]
 }
 
+const justPlaced = new Set<string>()
+
 function placeType(typeId: string, [x, y, z]: Vec3): string {
   const result = addObject(level.value, active.value!, typeId, [x, isLight(typeId) ? y + LIGHT_HEIGHT : y, z])
   level.value = result.level
+  if (listing.value?.models.includes(typeId)) justPlaced.add(result.id)
   return result.id
 }
 
+function isMaterial(id: string): boolean {
+  return listing.value?.materials?.includes(id) ?? false
+}
+
 function pick(typeId: string): void {
+  if (isMaterial(typeId)) return void openMaterial(typeId)
   const scene = editor.value
   if (!scene || refuseLight(typeId)) return
   const wasArmed = armedId.value === typeId
@@ -825,6 +962,12 @@ function dragType(typeId: string | null): void {
 
 function dragOverScene(event: DragEvent): void {
   if (draggedType === null) return
+  if (isMaterial(draggedType)) {
+    if (!editor.value?.slotUnder(event)) return
+    event.preventDefault()
+    event.dataTransfer!.dropEffect = 'copy'
+    return
+  }
   if (armedId.value !== draggedType) pick(draggedType)
   if (armedId.value !== draggedType) return
   event.preventDefault()
@@ -839,7 +982,9 @@ function leaveScene(event: DragEvent): void {
 function dropOnScene(event: DragEvent): void {
   if (draggedType === null) return
   event.preventDefault()
-  editor.value?.placeUnder(event)
+  const target = isMaterial(draggedType) ? editor.value?.slotUnder(event) : null
+  if (target) applyMaterial(draggedType, target)
+  else editor.value?.placeUnder(event)
   dragType(null)
 }
 
@@ -847,7 +992,7 @@ const terrain = computed<EditorMap | null>(() => {
   const own = level.value.terrain
   if (own === undefined) return props.map ?? null
   if (own === null) return null
-  const url = contentUrl(listing.value?.base ?? '/', own.path, listing.value?.versions?.[own.path])
+  const url = fileUrl(own.path)
   if (own.kind === 'gltf') return { source: { kind: 'gltf', url }, bounds: own.bounds }
   const { path: _, ...shape } = own
   return { source: { ...shape, url } }
@@ -878,6 +1023,17 @@ function startOnce(): void {
   })
 }
 
+function defaultLevelPath(): string {
+  return `${listing.value!.root}/${DEFAULT_LEVEL}${LEVEL_EXTENSION}`
+}
+
+async function createDefaultLevel(): Promise<void> {
+  if (props.storage && props.storage.autoLoad !== false) await loadFromStorage(props.storage)
+  if (status.value?.kind === 'error') return
+  const path = defaultLevelPath()
+  if (await changeContent((content) => content.createLevel!(path, getLevel()))) await openLevelFile(path)
+}
+
 async function start(catalog: Catalog): Promise<void> {
   try {
     validateCatalog(catalog)
@@ -897,7 +1053,11 @@ async function start(catalog: Catalog): Promise<void> {
     emitEvent('editor-error', { message })
   }
   scene.onWalkEnd = () => (walking.value = false)
-  scene.onMaterials = (id, slots) => (materialSlotsById.value = { ...materialSlotsById.value, [id]: slots })
+  scene.urlOf = fileUrl
+  scene.onMaterials = (id, slots) => {
+    materialSlotsById.value = { ...materialSlotsById.value, [id]: slots }
+    if (justPlaced.delete(id)) linkOwnMaterials(id, slots)
+  }
   scene.onQuickAdd = (at, point) => (quickAdd.value = { ...at, point })
   editor.value = markRaw(scene)
   if (props.content) {
@@ -910,8 +1070,10 @@ async function start(catalog: Catalog): Promise<void> {
       if (!changingContent) void refreshContent().catch(fail)
     })
   }
+  if (hasLevelFiles.value && !listing.value!.levels?.length) return createDefaultLevel()
   const last = hasLevelFiles.value ? localStorage.getItem(LAST_LEVEL_KEY) : null
   if (last !== null && listing.value!.levels?.includes(last)) await openLevelFile(last)
+  else if (hasLevelFiles.value) await openLevelFile(listing.value!.levels!.find((path) => path === defaultLevelPath()) ?? listing.value!.levels![0]!)
   else if (props.storage && props.storage.autoLoad !== false) await loadFromStorage(props.storage)
 }
 
@@ -946,6 +1108,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (commitTimer) clearTimeout(commitTimer)
+  void flushMaterial()
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('pointermove', moveSun)
@@ -1036,7 +1199,18 @@ onUnmounted(() => {
         />
         <div v-if="!collapsed.outliner && !collapsed.details" class="my-1 h-1.5 shrink-0 cursor-row-resize rounded bg-ink-800 hover:bg-pool/60" title="Drag to resize" @pointerdown="startResize('outliner', $event)" />
         <div v-else class="h-2 shrink-0" />
+        <EditorMaterial
+          v-if="openedMaterial"
+          class="min-h-0 flex-1"
+          :path="openedMaterial.path"
+          :look="openedMaterial.look"
+          :original="openedMaterial.original"
+          :used-by="materialUses(openedMaterial.path)"
+          @change="editMaterial"
+          @close="closeMaterial"
+        />
         <EditorDetails
+          v-else
           :class="collapsed.details ? 'shrink-0' : 'min-h-0 flex-1'"
           :collapsed="collapsed.details"
           :prop="selectedProp"
@@ -1044,6 +1218,8 @@ onUnmounted(() => {
           :bounds="mapBounds"
           :material-slots="selectedProp ? (materialSlotsById[selectedProp.id] ?? []) : []"
           :selected-count="selectedIds.length"
+          :material-files="listing?.materials ?? []"
+          @edit-material="openMaterial"
           @remove="removeProp"
           @toggle="collapsed.details = !collapsed.details"
           @change="replaceObject"

@@ -121,3 +121,21 @@ it.each([
 ])('names the file of "%s" %s', (wanted, name) => {
   expect(freeName(wanted, new Set(['roof']))).toBe(name)
 })
+
+it('takes out each used material once, under the name of its slot', async () => {
+  const materials = [{ name: 'Paint' }, { name: 'Paint' }, {}, { name: 'Unused' }]
+  const meshes = [0, 1, 2].map((material) => ({ primitives: [{ attributes: { POSITION: 0 }, material }] }))
+  const nodes = [GROUND, { name: 'Crate', mesh: 1 }, { name: 'Box', children: [3, 4] }, { mesh: 1 }, { mesh: 2 }]
+  const map = (await split(mapOf(nodes, [0, 1, 2], { materials, meshes }))) as SplitMap
+  expect(map.materials.map(({ name }) => name)).toEqual(['Paint', 'Paint-2', 'Material 3'])
+  expect(map.terrain.materials).toEqual(['Paint'])
+  expect(map.pieces.map((piece) => piece.materials)).toEqual([['Paint-2'], ['Paint-2', 'Material 3']])
+  const { json } = (await parse(map.pieces[0]!.file)).parser
+  expect(json.materials).toEqual([{ name: 'Paint-2' }])
+})
+
+it('takes out the images of the map', async () => {
+  const images = [{ name: 'Bark', mimeType: 'image/png', bufferView: 0 }, { uri: `data:image/jpeg;base64,${btoa('photo')}` }]
+  const { textures } = (await split(mapOf([GROUND, { mesh: 1 }], [0, 1], { images }))) as SplitMap
+  expect(textures.map(({ name, file }) => [name, file.length])).toEqual([['Bark.png', 36], ['Texture 2.jpg', 5]])
+})

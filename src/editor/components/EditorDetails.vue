@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Pane } from 'tweakpane'
 import UiIcon from '../ui/UiIcon.vue'
 import type { Bounds } from '../../three/map.js'
-import { nameOf } from '../../core/content.js'
+import { folderOf, materialName, nameOf } from '../../core/content.js'
 import { changeLightType, isLight, LIGHT_TYPES } from '../../core/level.js'
 import type { LevelObject, ObjectType, PropertyDef, PropertyValue } from '../../core/types.js'
 import EditorColorPicker from './EditorColorPicker.vue'
@@ -14,11 +14,12 @@ const props = defineProps<{
   type: ObjectType | null
   bounds: Bounds | null
   materialSlots: string[]
+  materialFiles: string[]
   collapsed: boolean
   selectedCount: number
 }>()
 
-const emit = defineEmits<{ change: [object: LevelObject]; remove: [id: string]; toggle: [] }>()
+const emit = defineEmits<{ change: [object: LevelObject]; remove: [id: string]; toggle: []; editMaterial: [path: string] }>()
 
 const DEFAULT_PAINT = '#ffffff'
 
@@ -140,6 +141,19 @@ function setMaterial(slot: string, color: string | null): void {
   emit('change', Object.keys(materials).length ? { ...rest, materials } : rest)
 }
 
+const HEX = /^#/
+const materialOptions = computed(() => [{ value: '', label: 'Of the model' }, ...props.materialFiles.map((path) => ({ value: path, label: materialName(path), group: folderOf(path) }))])
+
+function paintOf(slot: string): string | undefined {
+  const value = props.prop?.materials?.[slot]
+  return value !== undefined && HEX.test(value) ? value : undefined
+}
+
+function fileOf(slot: string): string {
+  const value = props.prop?.materials?.[slot]
+  return value !== undefined && !HEX.test(value) ? value : ''
+}
+
 const lightOptions = LIGHT_TYPES.map((type) => ({ value: type.id, label: type.label }))
 
 function setLightType(typeId: string): void {
@@ -198,12 +212,17 @@ function selectOptions(def: Extract<PropertyDef, { type: 'select' }>) {
           <p class="le-eyebrow m-0 pt-1 text-mist">Materials</p>
           <div v-for="slot in materialSlots" :key="slot" class="flex flex-col gap-1 border-t border-ink-700/70 py-1.5 first:border-t-0">
             <p class="m-0 text-[11px] font-extrabold uppercase tracking-[0.1em] text-fog">{{ slot }}</p>
+            <div v-if="materialFiles.length" class="grid grid-cols-[5.5rem_1fr_auto] items-center gap-2">
+              <span class="text-xs text-mist">Material</span>
+              <EditorSearchSelect class="min-w-0" :model-value="fileOf(slot)" :options="materialOptions" @update:model-value="setMaterial(slot, $event || null)" />
+              <button type="button" class="le-btn le-btn-sm le-btn-ghost px-2" :disabled="!materialFiles.includes(fileOf(slot))" title="Edit this material" @click="emit('editMaterial', fileOf(slot))">Edit</button>
+            </div>
             <div class="grid grid-cols-[5.5rem_1fr] items-center gap-2">
               <label class="flex items-center gap-1.5 text-xs text-mist">
-                <input type="checkbox" class="accent-[rgb(var(--le-pool))]" :checked="prop.materials?.[slot] !== undefined" @change="setMaterial(slot, ($event.target as HTMLInputElement).checked ? DEFAULT_PAINT : null)" />
+                <input type="checkbox" class="accent-[rgb(var(--le-pool))]" :checked="paintOf(slot) !== undefined" @change="setMaterial(slot, ($event.target as HTMLInputElement).checked ? DEFAULT_PAINT : null)" />
                 Colour
               </label>
-              <EditorColorPicker :model-value="prop.materials?.[slot] ?? DEFAULT_PAINT" :disabled="prop.materials?.[slot] === undefined" @update:model-value="setMaterial(slot, $event)" />
+              <EditorColorPicker :model-value="paintOf(slot) ?? DEFAULT_PAINT" :disabled="paintOf(slot) === undefined" @update:model-value="setMaterial(slot, $event)" />
             </div>
           </div>
         </div>

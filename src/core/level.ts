@@ -1,3 +1,4 @@
+import { MATERIAL_EXTENSION } from './content.js'
 import { ENVIRONMENT_RANGES } from './environment.js'
 import type { Catalog, Level, LevelObject, ObjectType, PropertyDef, PropertyValue, Transform, Vec3 } from './types.js'
 import { nameOf } from './content.js'
@@ -137,11 +138,16 @@ function isArea(value: unknown): boolean {
   return isPoint(min) && isPoint(max) && min.every((n, i) => n <= max[i]!)
 }
 
+function isPaint(value: unknown): boolean {
+  return typeof value === 'string' && (HEX.test(value) || value.endsWith(MATERIAL_EXTENSION))
+}
+
 function terrainError(terrain: unknown): string | null {
   if (terrain === undefined || terrain === null) return null
   if (!isPlainObject(terrain)) return 'Level terrain must be an object, or null for no terrain'
   if (terrain.kind !== 'gltf' && terrain.kind !== 'heightmap') return `Level terrain has an unknown kind "${String(terrain.kind)}"`
   if (typeof terrain.path !== 'string' || !terrain.path) return 'Level terrain needs a path'
+  if (terrain.materials !== undefined && !(isPlainObject(terrain.materials) && Object.values(terrain.materials).every(isPaint))) return 'Level terrain materials must be colors or material files'
   if (terrain.kind === 'gltf') return terrain.bounds === undefined || isArea(terrain.bounds) ? null : 'Level terrain bounds must have a min and a max of two numbers, min below max'
   const isLength = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n > 0
   if (!Array.isArray(terrain.size) || terrain.size.length !== 2 || !terrain.size.every(isLength)) return 'Level terrain size must be two positive numbers'
@@ -192,7 +198,7 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
     if (obj.materials !== undefined) {
       if (!isPlainObject(obj.materials)) errors.push(`${where}: materials must be an object`)
       else for (const [slot, color] of Object.entries(obj.materials)) {
-        if (typeof color !== 'string' || !HEX.test(color)) errors.push(`${where}: material "${slot}" must be a #rrggbb color`)
+        if (!isPaint(color)) errors.push(`${where}: material "${slot}" must be a #rrggbb color or a ${MATERIAL_EXTENSION} file`)
       }
     }
     if (!isPlainObject(obj.properties)) return errors.push(`${where}: properties must be an object`)
@@ -266,8 +272,8 @@ export function setProperty(level: Level, catalog: Catalog, id: string, key: str
   return { ...level, objects: level.objects.map((o) => (o.id === id ? { ...o, properties: { ...o.properties, [key]: value } } : o)) }
 }
 
-export function setMaterialColor(level: Level, id: string, slot: string, color: string | null): Level {
-  if (color !== null && !HEX.test(color)) throw new Error(`Material "${slot}" must be a #rrggbb color`)
+export function setMaterial(level: Level, id: string, slot: string, color: string | null): Level {
+  if (color !== null && !isPaint(color)) throw new Error(`Material "${slot}" must be a #rrggbb color or a ${MATERIAL_EXTENSION} file`)
   return {
     ...level,
     objects: level.objects.map((o) => {

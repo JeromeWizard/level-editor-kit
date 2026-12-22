@@ -1,19 +1,27 @@
 import * as THREE from 'three'
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import type { Transform } from '../core/types.js'
+import { padded, readGltf, writeGlb, type Json } from './glb.js'
 import { boundsOf, type Bounds } from './map.js'
 
-type Json = Record<string, any>
-
-export interface MapPiece {
+export interface MapFile {
   name: string
   file: Uint8Array<ArrayBuffer>
+}
+
+export interface MapMesh extends MapFile {
+  materials: string[]
+}
+
+export interface MapPiece extends MapMesh {
   placements: Transform[]
 }
 
 export interface SplitMap {
-  terrain: { name: string; file: Uint8Array<ArrayBuffer> }
+  terrain: MapMesh
   pieces: MapPiece[]
+  materials: MapFile[]
+  textures: MapFile[]
   bounds: Bounds
   withoutShape: number
 }
@@ -21,62 +29,19 @@ export interface SplitMap {
 export const MAX_MAP_PIECES = 2000
 const MAX_SPLIT_BYTES = 256 * 1024 * 1024
 const PIVOT_MARGIN = 0.01
-const GLB_MAGIC = 0x46546c67
-const JSON_CHUNK = 0x4e4f534a
-const BIN_CHUNK = 0x004e4942
+const MATERIAL_EXTENSIONS = /^(KHR_materials_|KHR_texture_|EXT_texture_)/
+const IMAGE_EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }
 const FORBIDDEN_IN_NAMES = /[\\/<>:"|?*\u0000-\u001f]/g
 
-const padded = (length: number): number => Math.ceil(length / 4) * 4
-
-function readGltf(bytes: Uint8Array): { json: Json; buffers: Uint8Array[] } {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  let text = bytes
-  let binary = new Uint8Array()
-  if (view.getUint32(0, true) === GLB_MAGIC) {
-    for (let at = 12; at < bytes.length; ) {
-      const length = view.getUint32(at, true)
-      const kind = view.getUint32(at + 4, true)
-      const chunk = bytes.subarray(at + 8, at + 8 + length)
-      if (kind === JSON_CHUNK) text = chunk
-      else if (kind === BIN_CHUNK) binary = new Uint8Array(chunk)
-      at += 8 + length
-    }
-  }
-  const json = JSON.parse(new TextDecoder().decode(text)) as Json
-  const buffers = ((json.buffers ?? []) as Json[]).map(({ uri }) => {
-    if (uri === undefined) return binary
-    const data = /^data:[^,]*;base64,(.*)$/s.exec(uri)
-    if (!data) throw new Error(`it needs ${uri} beside it: export the map as one .glb file`)
-    return Uint8Array.from(atob(data[1]!), (char) => char.charCodeAt(0))
-  })
-  return { json, buffers }
+interface Subset {
+  out: Json
+  node: (from: number) => number
+  material: (from: number) => number
+  write: () => Uint8Array<ArrayBuffer>
 }
 
-function writeGlb(json: Json, views: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const text = new TextEncoder().encode(JSON.stringify(json))
-  const jsonLength = padded(text.length)
-  const binaryLength = views.reduce((sum, view) => sum + padded(view.length), 0)
-  const file = new Uint8Array(20 + jsonLength + (binaryLength ? 8 + binaryLength : 0))
-  const header = new DataView(file.buffer)
-  ;[GLB_MAGIC, 2, file.length, jsonLength, JSON_CHUNK].forEach((value, i) => header.setUint32(i * 4, value, true))
-  file.fill(0x20, 20, 20 + jsonLength)
-  file.set(text, 20)
-  if (!binaryLength) return file
-  let at = 20 + jsonLength
-  header.setUint32(at, binaryLength, true)
-  header.setUint32(at + 4, BIN_CHUNK, true)
-  at += 8
-  for (const view of views) {
-    file.set(view, at)
-    at += padded(view.length)
-  }
-  return file
-}
-
-function extractNode(json: Json, buffers: Uint8Array[], index: number, offset: THREE.Vector3, parents: number[] | null): Uint8Array<ArrayBuffer> {
-  const out: Json = { asset: json.asset, scene: 0, scenes: [{ nodes: [0] }] }
-  const transformKeys = ['translation', 'rotation', 'scale', 'matrix']
-  for (const key of ['extensions', 'extensionsUsed', 'extensionsRequired']) if (json[key]) out[key] = json[key]
+function subsetOf(json: Json, buffers: Uint8Array[]): Subset {
+  const out: Json = { asset: json.asset }
   const views: Uint8Array[] = []
   let binaryLength = 0
   const copied = new Map<string, number>()
@@ -146,6 +111,40 @@ function extractNode(json: Json, buffers: Uint8Array[], index: number, offset: T
       if (instancing) accessors(instancing.attributes)
     })
 
+  const write = (): Uint8Array<ArrayBuffer> => {
+    if (binaryLength) out.buffers = [{ byteLength: binaryLength }]
+    return writeGlb(out, views)
+  }
+  return { out, node, material, write }
+}
+
+function extractMaterial(json: Json, buffers: Uint8Array[], index: number): Uint8Array<ArrayBuffer> {
+  const { out, material, write } = subsetOf(json, buffers)
+  for (const key of ['extensionsUsed', 'extensionsRequired']) {
+    const kept = ((json[key] ?? []) as string[]).filter((name) => MATERIAL_EXTENSIONS.test(name))
+    if (kept.length) out[key] = kept
+  }
+  material(index)
+  return write()
+}
+
+function extractTextures(json: Json, buffers: Uint8Array[]): MapFile[] {
+  const taken = new Set<string>()
+  return ((json.images ?? []) as Json[]).flatMap((image, index) => {
+    const data = /^data:(image\/\w+);base64,(.*)$/s.exec(image.uri ?? '')
+    const extension = IMAGE_EXTENSIONS[(image.mimeType ?? data?.[1]) as string]
+    if (!extension) return []
+    const view = json.bufferViews?.[image.bufferView] as Json | undefined
+    const file = view ? buffers[view.buffer]!.slice(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength) : data ? Uint8Array.from(atob(data[2]!), (char) => char.charCodeAt(0)) : null
+    return file ? [{ name: freeName(image.name || `Texture ${index + 1}`, taken) + extension, file: new Uint8Array(file) }] : []
+  })
+}
+
+function extractNode(json: Json, buffers: Uint8Array[], index: number, offset: THREE.Vector3, parents: number[] | null): Uint8Array<ArrayBuffer> {
+  const { out, node, write } = subsetOf(json, buffers)
+  const transformKeys = ['translation', 'rotation', 'scale', 'matrix']
+  Object.assign(out, { scene: 0, scenes: [{ nodes: [0] }] })
+  for (const key of ['extensions', 'extensionsUsed', 'extensionsRequired']) if (json[key]) out[key] = json[key]
   node(index)
   const root = out.nodes[0]
   if (!parents) {
@@ -157,8 +156,7 @@ function extractNode(json: Json, buffers: Uint8Array[], index: number, offset: T
     for (const holder of holders.reverse()) child = out.nodes.push({ ...holder, children: [child] }) - 1
     out.scenes[0].nodes = [child]
   }
-  if (binaryLength) out.buffers = [{ byteLength: binaryLength }]
-  return writeGlb(out, views)
+  return write()
 }
 
 export function freeName(wanted: string, taken: Set<string>): string {
@@ -215,8 +213,19 @@ export function splitMap(bytes: Uint8Array, gltf: GLTF): SplitMap | { keptWhole:
   const footprint = ({ box }: { box: THREE.Box3 }): number => (box.max.x - box.min.x) * (box.max.z - box.min.z)
   const ground = elements.reduce((largest, element) => (footprint(element) > footprint(largest) ? element : largest))
 
+  const slotNames = new Set<string>()
+  const allMaterials = (json.materials ?? []) as Json[]
+  allMaterials.forEach((material, index) => (material.name = freeName(material.name || `Material ${index + 1}`, slotNames)))
+  const usedMaterials = new Set<number>()
+  const materialsOf = (root: number): string[] => {
+    const { mesh, children } = nodes[root]!
+    const own = ((mesh === undefined ? [] : json.meshes[mesh].primitives) as Json[]).flatMap(({ material }) => (material === undefined ? [] : [material as number]))
+    own.forEach((index) => usedMaterials.add(index))
+    return [...new Set([...own.map((index) => allMaterials[index]!.name as string), ...((children ?? []) as number[]).flatMap(materialsOf)])]
+  }
+
   const taken = new Set<string>()
-  const terrain = { name: freeName(ground.name || 'Terrain', taken), file: extractNode(json, buffers, ground.index, new THREE.Vector3(), parents) }
+  const terrain = { name: freeName(ground.name || 'Terrain', taken), file: extractNode(json, buffers, ground.index, new THREE.Vector3(), parents), materials: materialsOf(ground.index) }
   let size = terrain.file.length
   const pieces: MapPiece[] = []
   const shared = new Map<string, { piece: MapPiece; pivot: THREE.Vector3 }>()
@@ -235,7 +244,7 @@ export function splitMap(bytes: Uint8Array, gltf: GLTF): SplitMap | { keptWhole:
       const file = extractNode(json, buffers, element.index, pivot.clone().negate(), transform ? null : parents)
       size += file.length
       if (size > MAX_SPLIT_BYTES) return { keptWhole: 'its elements share large textures and would weigh more than 256 MB once separated' }
-      known = { piece: { name: freeName(element.name, taken), file, placements: [] }, pivot }
+      known = { piece: { name: freeName(element.name, taken), file, materials: materialsOf(element.index), placements: [] }, pivot }
       shared.set(key, known)
       pieces.push(known.piece)
     }
@@ -246,5 +255,6 @@ export function splitMap(bytes: Uint8Array, gltf: GLTF): SplitMap | { keptWhole:
       scale: transform?.scale.toArray() ?? [1, 1, 1],
     })
   }
-  return { terrain, pieces, bounds: boundsOf(gltf.scene), withoutShape }
+  const materials = [...usedMaterials].map((index) => ({ name: allMaterials[index]!.name as string, file: extractMaterial(json, buffers, index) }))
+  return { terrain, pieces, materials, textures: extractTextures(json, buffers), bounds: boundsOf(gltf.scene), withoutShape }
 }

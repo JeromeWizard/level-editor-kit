@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -20,7 +20,7 @@ afterEach(() => rmSync(base, { recursive: true }))
 
 describe('content folder', () => {
   it('creates the root folder and lists folders and models only', () => {
-    expect(content.list()).toEqual({ root: 'level-editor', folders: ['level-editor', 'level-editor/Props'], models: ['level-editor/Props/crate.glb'], levels: [], versions: { 'level-editor/Props/crate.glb': expect.any(Number) } })
+    expect(content.list()).toEqual({ root: 'level-editor', folders: ['level-editor', 'level-editor/Props'], models: ['level-editor/Props/crate.glb'], levels: [], materials: [], textures: [], versions: { 'level-editor/Props/crate.glb': expect.any(Number) } })
   })
 
   it('gives a replaced file a new version', () => {
@@ -39,6 +39,20 @@ describe('content folder', () => {
     content.move('level-editor/Town/Things/crate.glb', 'level-editor/crate.glb')
     content.removeFolder('level-editor/Town')
     expect(content.list()).toMatchObject({ folders: ['level-editor'], models: ['level-editor/crate.glb'] })
+  })
+
+  it('lists materials and textures apart from models, and saves a material in place', () => {
+    const path = 'level-editor/Props/Wood.material.glb'
+    content.addFile(path, Buffer.from('glTF one'))
+    content.addFile('level-editor/Props/bark.webp', Buffer.from('x'))
+    expect(content.list()).toMatchObject({ models: ['level-editor/Props/crate.glb'], materials: [path], textures: ['level-editor/Props/bark.webp'] })
+    content.saveMaterial(path, Buffer.from('glTF two'))
+    expect(readFileSync(join(content.root, 'Props', 'Wood.material.glb'), 'utf8')).toBe('glTF two')
+    expect(() => content.saveMaterial(path, Buffer.from('nothing'))).toThrow(/\.glb/)
+    expect(() => content.saveMaterial('level-editor/Props/crate.glb', Buffer.from('glTF'))).toThrow(/not a material/)
+    expect(() => content.saveMaterial('level-editor/Props/New.material.glb', Buffer.from('glTF'))).toThrow(/not a material/)
+    content.removeFile(path)
+    expect(content.list().materials).toEqual([])
   })
 
   it('changes only the case of a name', () => {
@@ -71,12 +85,12 @@ describe('content folder', () => {
   })
 
   it('adds a model to a folder, never over a file nor outside', () => {
-    content.addModel('level-editor/Props/well.glb', Buffer.from('one'))
+    content.addFile('level-editor/Props/well.glb', Buffer.from('one'))
     expect(content.list().models).toContain('level-editor/Props/well.glb')
-    expect(() => content.addModel('level-editor/Props/well.glb', Buffer.from('two'))).toThrow(/EEXIST/)
-    expect(() => content.addModel('level-editor/Props/page.html', Buffer.from('x'))).toThrow(/\.glb/)
-    expect(() => content.addModel('level-editor/../secret.glb', Buffer.from('x'))).toThrow()
-    expect(() => content.addModel('level-editor/None/well.glb', Buffer.from('x'))).toThrow(/does not exist/)
+    expect(() => content.addFile('level-editor/Props/well.glb', Buffer.from('two'))).toThrow(/EEXIST/)
+    expect(() => content.addFile('level-editor/Props/page.html', Buffer.from('x'))).toThrow(/\.glb/)
+    expect(() => content.addFile('level-editor/../secret.glb', Buffer.from('x'))).toThrow()
+    expect(() => content.addFile('level-editor/None/well.glb', Buffer.from('x'))).toThrow(/does not exist/)
   })
 
   it('creates, reads and saves a level', () => {
@@ -94,7 +108,7 @@ describe('content folder', () => {
   })
 
   it('removes one model', () => {
-    content.addModel('level-editor/Props/well.glb', Buffer.from('x'))
+    content.addFile('level-editor/Props/well.glb', Buffer.from('x'))
     content.removeFile('level-editor/Props/crate.glb')
     expect(content.list().models).toEqual(['level-editor/Props/well.glb'])
   })
