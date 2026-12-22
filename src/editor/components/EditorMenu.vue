@@ -11,7 +11,7 @@ const menu = ref<HTMLElement | null>(null)
 const position = ref({ left: props.x, top: props.y })
 
 function buttons(): HTMLElement[] {
-  return [...menu.value!.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+  return [...menu.value!.querySelectorAll<HTMLElement>('button:not(:disabled), input')]
 }
 
 function onOutside(event: PointerEvent): void {

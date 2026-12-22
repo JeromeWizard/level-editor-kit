@@ -185,6 +185,7 @@ const entries = computed<ContentEntry[]>(() =>
     label: type.label,
     preview: type.thumbnail ?? null,
     model: type.model,
+    kind: isLight(type.id) ? 'light' : type.model ? 'model' : 'shape',
   })),
 )
 
@@ -268,7 +269,7 @@ watch(level, () => emitEvent('level-change', { level: getLevel() }), { deep: tru
 
 const dirty = computed(() => JSON.stringify(level.value) !== savedSnapshot.value)
 
-const hasLevelFiles = computed(() => listing.value !== null && !!props.content?.readLevel && !!props.content.createLevel && !!props.content.saveLevel && !!props.content.removeLevel)
+const hasLevelFiles = computed(() => listing.value !== null && !!props.content?.readLevel && !!props.content.createLevel && !!props.content.saveLevel && !!props.content.removeFile)
 const hasUnsavedWork = computed(() => dirty.value || (levelPath.value === null && (level.value.objects.length > 0 || !!level.value.terrain)))
 
 watch(levelPath, (path) => {
@@ -555,10 +556,10 @@ function moveInContent(from: string, to: string): void {
   )
 }
 
-function removeFolder(path: string): void {
+function removeAssets(path: string, isFile: boolean): void {
   const used = usedIn(path)
   void changeContent(
-    (content) => content.removeFolder(path),
+    (content) => (isFile ? content.removeFile!(path) : content.removeFolder(path)),
     () => {
       rewriteHistory((state) => removeContent(state, path))
       level.value = removeContent(level.value, path)
@@ -571,7 +572,7 @@ function removeFolder(path: string): void {
 
 function removeLevel(path: string): void {
   void changeContent(
-    (content) => content.removeLevel!(path),
+    (content) => content.removeFile!(path),
     () => {
       const wasOpen = levelPath.value === path
       if (wasOpen) levelPath.value = null
@@ -1057,7 +1058,7 @@ onUnmounted(() => {
       :entries="entries"
       :levels="listing?.levels ?? []"
       :open-level="levelPath"
-      :can-create-levels="hasLevelFiles"
+      :can-edit-files="hasLevelFiles"
       :disk-folders="listing?.folders ?? []"
       :root="listing?.root ?? null"
       :colors="level.folderColors ?? {}"
@@ -1074,7 +1075,8 @@ onUnmounted(() => {
       @create-level="naming = { folder: $event, isEmpty: true }"
       @open-level="levelToOpen = $event"
       @move="moveInContent"
-      @remove="removeFolder"
+      @remove="removeAssets($event, false)"
+      @remove-model="removeAssets($event, true)"
       @remove-level="removeLevel"
       @color="colorFolder"
     />

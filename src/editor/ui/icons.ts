@@ -2,6 +2,7 @@ export const ICONS = {
   play: 'M7 4.5v15l12.5-7.5z',
   'chevron-right': 'm9 6 6 6-6 6',
   'chevron-down': 'm6 9 6 6 6-6',
+  filter: 'M3 5h18l-7 8.5V20l-4-2v-4.5z',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   check: 'M5 12.5 10 17.5 19.5 7',
   'rotate-left': 'M4 4v5h5M4.5 13a8 8 0 1 0 2-7.3L4 9',

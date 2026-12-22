@@ -68,7 +68,7 @@ export default function levelEditor({ folder = 'level-editor' } = {}) {
       const listeners = new Set()
       let timer
 
-      const run = { create: ({ path }) => content.create(path), move: ({ from, to }) => content.move(from, to), remove: ({ path }) => content.removeFolder(path), removeLevel: ({ path }) => content.removeLevel(path) }
+      const run = { create: ({ path }) => content.create(path), move: ({ from, to }) => content.move(from, to), remove: ({ path }) => content.removeFolder(path), removeFile: ({ path }) => content.removeFile(path) }
 
       server.watcher.add(directory)
       server.watcher.on('all', (_, file) => {

@@ -89,12 +89,19 @@ describe('content folder', () => {
     expect(content.readLevel(path)).toEqual({ version: 3 })
     content.move(path, 'level-editor/farm.level.json')
     expect(content.list().levels).toEqual(['level-editor/farm.level.json'])
-    content.removeLevel('level-editor/farm.level.json')
+    content.removeFile('level-editor/farm.level.json')
     expect(content.list().levels).toEqual([])
   })
 
-  it.each(['level-editor/Props', 'level-editor/Props/crate.glb', 'level-editor/none.level.json', 'level-editor/../secret.txt'])('never removes %s as a level', (path) => {
-    expect(() => content.removeLevel(path)).toThrow()
+  it('removes one model', () => {
+    content.addModel('level-editor/Props/well.glb', Buffer.from('x'))
+    content.removeFile('level-editor/Props/crate.glb')
+    expect(content.list().models).toEqual(['level-editor/Props/well.glb'])
+  })
+
+  it.each(['level-editor/Props', 'level-editor/notes.txt', 'level-editor/none.glb', 'level-editor/none.level.json', 'level-editor/../secret.txt'])('never removes %s as a file', (path) => {
+    expect(() => content.removeFile(path)).toThrow()
+    expect(existsSync(join(content.root, 'notes.txt'))).toBe(true)
     expect(existsSync(join(content.root, 'Props', 'crate.glb'))).toBe(true)
     expect(existsSync(join(base, 'secret.txt'))).toBe(true)
   })

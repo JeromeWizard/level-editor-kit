@@ -71,9 +71,11 @@ The dev server creates `public/level-editor/` when it starts. In the content bro
 - Replace a model file on the disk: its picture and its copies in the level follow. For a `.gltf` with separate files,
   the `.gltf` itself has to change.
 - **+** or right click on a folder: new folder. Right click also renames, deletes and colours it.
+- Right click on a model renames or deletes it. Deleting a `.gltf` leaves the separate files it uses.
+- The funnel next to Search shows only levels, 3D models, shapes or lights, from the folder and its subfolders.
 - Drag a model or a folder onto another folder to move it.
 
-**These actions change the real files.** Deleting a folder erases its files from the disk, and undo cannot bring them
+**These actions change the real files.** Deleting a folder or a model erases it from the disk, and undo cannot bring them
 back. The editor asks first and says how many models and objects go with it.
 
 A model's type id is its path, for example `level-editor/Props/crate.glb`. When you rename or move one, every level in
@@ -254,7 +256,7 @@ With `editor.content`, each level is a `.level.json` file in the content folder,
 - The editor opens the last level again when it starts, in the same browser.
 
 A custom `ContentAdapter` supports this with `levels` in its listing, `readLevel(path)`, `createLevel(path, level)`,
-which must refuse an existing file, `saveLevel(path, level)` and `removeLevel(path)`. The storage adapter is then only read, when no level
+which must refuse an existing file, `saveLevel(path, level)` and `removeFile(path)`, which also deletes models. The storage adapter is then only read, when no level
 was opened before.
 
 ### Storage adapter

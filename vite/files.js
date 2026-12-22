@@ -135,9 +135,9 @@ export function openContent(directory) {
     return path
   }
 
-  function removeLevel(path) {
-    const target = locateLevel(path)
-    if (!existsSync(target) || !statSync(target).isFile()) throw new Error(`"${path}" is not a level`)
+  function removeFile(path) {
+    const target = locateChild(path)
+    if (!(MODEL.test(path) || LEVEL.test(path)) || !existsSync(target) || !statSync(target).isFile()) throw new Error(`"${path}" is not a model or a level`)
     rmSync(target)
   }
 
@@ -147,5 +147,5 @@ export function openContent(directory) {
     rmSync(target, { recursive: true })
   }
 
-  return { root, name, list, create, move, addMap, addModel, readLevel, saveLevel, removeLevel, removeFolder }
+  return { root, name, list, create, move, addMap, addModel, readLevel, saveLevel, removeFile, removeFolder }
 }

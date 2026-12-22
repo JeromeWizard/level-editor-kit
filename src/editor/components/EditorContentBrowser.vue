@@ -14,23 +14,24 @@ export interface ContentEntry {
   label: string
   preview: string | null
   model: string
+  kind: 'model' | 'shape' | 'light'
 }
 
-const FOLDER_COLORS = [
-  { name: 'Yellow', hex: '#ffc94d' },
-  { name: 'Orange', hex: '#ff8a4c' },
-  { name: 'Red', hex: '#ff5d6c' },
-  { name: 'Pink', hex: '#ff7ac6' },
-  { name: 'Purple', hex: '#b48cff' },
-  { name: 'Blue', hex: '#4da6ff' },
-  { name: 'Green', hex: '#3ddc97' },
+type Kind = 'level' | ContentEntry['kind']
+
+const KINDS: Array<{ kind: Kind; label: string; icon: UiIconName }> = [
+  { kind: 'level', label: 'Levels', icon: 'level' },
+  { kind: 'model', label: '3D models', icon: 'box' },
+  { kind: 'shape', label: 'Shapes', icon: 'sphere' },
+  { kind: 'light', label: 'Lights', icon: 'bulb' },
 ]
+const DEFAULT_FOLDER_COLOR = '#ffc94d'
 
 const props = defineProps<{
   entries: ContentEntry[]
   levels: string[]
   openLevel: string | null
-  canCreateLevels: boolean
+  canEditFiles: boolean
   diskFolders: string[]
   root: string | null
   colors: Record<string, string>
@@ -53,6 +54,7 @@ const emit = defineEmits<{
   move: [from: string, to: string]
   remove: [path: string]
   removeLevel: [path: string]
+  removeModel: [path: string]
   color: [path: string, hex: string | null]
 }>()
 
@@ -61,6 +63,8 @@ type Dialog = { kind: 'create'; parent: string } | { kind: 'rename'; path: strin
 const chosen = ref<string | null>(null)
 const closed = ref<string[]>([])
 const search = ref('')
+const kinds = ref<Kind[]>([])
+const filterMenu = ref<{ x: number; y: number } | null>(null)
 const menu = ref<{ x: number; y: number; path: string } | null>(null)
 const dialog = ref<Dialog | null>(null)
 const draftName = ref('')
@@ -98,17 +102,37 @@ const current = computed(() => {
 
 const query = computed(() => search.value.trim().toLowerCase())
 
-const visibleFolders = computed(() =>
-  folders.value.filter((path) => (query.value ? path !== current.value && isWithin(path, current.value!) && nameOf(path).toLowerCase().includes(query.value) : folderOf(path) === current.value)),
+const isNarrowed = computed(() => query.value !== '' || kinds.value.length > 0)
+
+function isShown(kind: Kind, folder: string, label: string): boolean {
+  if (kinds.value.length && !kinds.value.includes(kind)) return false
+  return isNarrowed.value ? isWithin(folder, current.value!) && label.toLowerCase().includes(query.value) : folder === current.value
+}
+
+const visibleFolders = computed(() => {
+  if (kinds.value.length) return []
+  return folders.value.filter((path) => (query.value ? path !== current.value && isWithin(path, current.value!) && nameOf(path).toLowerCase().includes(query.value) : folderOf(path) === current.value))
+})
+
+const visible = computed(() => props.entries.filter((e) => isShown(e.kind, e.folder, e.label)))
+
+const visibleLevels = computed(() => props.levels.filter((path) => isShown('level', folderOf(path), levelName(path))))
+
+const kindRows = computed(() =>
+  KINDS.map((row) => {
+    const paths = row.kind === 'level' ? props.levels.map(folderOf) : props.entries.filter((e) => e.kind === row.kind).map((e) => e.folder)
+    return { ...row, count: paths.filter((folder) => isWithin(folder, current.value!)).length }
+  }),
 )
 
-const visible = computed(() =>
-  props.entries.filter((e) => (query.value ? isWithin(e.folder, current.value!) && e.label.toLowerCase().includes(query.value) : e.folder === current.value)),
-)
+function toggleKind(kind: Kind): void {
+  kinds.value = kinds.value.includes(kind) ? kinds.value.filter((k) => k !== kind) : [...kinds.value, kind]
+}
 
-const visibleLevels = computed(() =>
-  props.levels.filter((path) => (query.value ? isWithin(path, current.value!) && levelName(path).toLowerCase().includes(query.value) : folderOf(path) === current.value)),
-)
+function toggleFilterMenu(event: MouseEvent): void {
+  const button = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  filterMenu.value = filterMenu.value ? null : { x: button.left, y: button.bottom + 6 }
+}
 
 const nameError = computed(() => {
   const name = draftName.value.trim()
@@ -116,9 +140,9 @@ const nameError = computed(() => {
   if (problem) return problem
   const open = dialog.value
   if (!open || open.kind === 'remove') return null
-  if (open.kind === 'rename' && isLevel(open.path)) {
-    const path = `${folderOf(open.path)}/${name}${LEVEL_EXTENSION}`.toLowerCase()
-    return props.levels.some((l) => l.toLowerCase() === path && l !== open.path) ? 'A level already has this name here.' : null
+  if (open.kind === 'rename' && isFile(open.path)) {
+    const path = `${folderOf(open.path)}/${name}${extensionOf(open.path)}`.toLowerCase()
+    return [...props.levels, ...props.entries.map((e) => e.id)].some((file) => file.toLowerCase() === path && file !== open.path) ? 'A file already has this name here.' : null
   }
   const path = `${open.kind === 'create' ? open.parent : folderOf(open.path)}/${name}`
   const taken = props.diskFolders.some((f) => f.toLowerCase() === path.toLowerCase() && !(open.kind === 'rename' && f === open.path))
@@ -127,7 +151,7 @@ const nameError = computed(() => {
 
 const removal = computed(() => {
   const open = dialog.value
-  if (open?.kind !== 'remove' || isLevel(open.path)) return null
+  if (open?.kind !== 'remove' || isFile(open.path)) return null
   return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, levels: props.levels.filter((l) => isWithin(l, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
 })
 
@@ -135,8 +159,16 @@ function isLevel(path: string): boolean {
   return props.levels.includes(path)
 }
 
+function isFile(path: string): boolean {
+  return isLevel(path) || props.entries.some((e) => e.id === path)
+}
+
+function extensionOf(path: string): string {
+  return isLevel(path) ? LEVEL_EXTENSION : isFile(path) ? path.slice(path.lastIndexOf('.')) : ''
+}
+
 function labelOf(path: string): string {
-  return isLevel(path) ? levelName(path) : nameOf(path)
+  return nameOf(path).slice(0, nameOf(path).length - extensionOf(path).length)
 }
 
 function isDisk(path: string): boolean {
@@ -193,9 +225,10 @@ function confirmDialog(): void {
   const name = draftName.value.trim()
   if (open.kind === 'remove') {
     if (isLevel(open.path)) emit('removeLevel', open.path)
+    else if (isFile(open.path)) emit('removeModel', open.path)
     else emit('remove', open.path)
   }
-  else if (open.kind === 'rename') move(open.path, `${folderOf(open.path)}/${name}${isLevel(open.path) ? LEVEL_EXTENSION : ''}`)
+  else if (open.kind === 'rename') move(open.path, `${folderOf(open.path)}/${name}${extensionOf(open.path)}`)
   else {
     chosen.value = `${open.parent}/${name}`
     closed.value = closed.value.filter((c) => c !== open.parent)
@@ -203,8 +236,8 @@ function confirmDialog(): void {
   }
 }
 
-function paint(hex: string | null): void {
-  if (menu.value) emit('color', menu.value.path, hex)
+function clearColor(): void {
+  emit('color', menu.value!.path, null)
   menu.value = null
 }
 
@@ -285,11 +318,20 @@ function dropOn(folder: string): void {
     </nav>
     <div class="flex min-w-0 flex-1 flex-col">
       <div class="flex items-center gap-2 border-b-2 border-ink-600/50 px-3 py-2">
+        <button type="button" data-menu-toggle :class="['flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-bold', kinds.length ? 'bg-sun/20 text-sun' : 'text-mist hover:text-fog']" title="Filter by type" aria-label="Filter by type" :aria-expanded="filterMenu !== null" @click="toggleFilterMenu">
+          <UiIcon name="filter" :size="16" />
+          <span v-if="kinds.length">{{ kinds.length }}</span>
+          <UiIcon name="chevron-down" :size="12" />
+        </button>
         <UiIcon name="search" :size="16" class="text-mist" />
         <input v-model="search" type="search" placeholder="Search" class="le-input py-1 text-sm" />
         <input type="range" class="w-28 shrink-0 accent-[rgb(var(--le-pool))]" :min="tileLimits[0]" :max="tileLimits[1]" :value="tileSize" title="Tile size (Ctrl/Cmd + wheel)" aria-label="Tile size" @input="emit('resizeTiles', Number(($event.target as HTMLInputElement).value))" />
       </div>
-      <p v-if="!visible.length && !visibleFolders.length && !visibleLevels.length && !query && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
+      <p v-if="!visible.length && !visibleFolders.length && !visibleLevels.length && !isNarrowed && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
+      <p v-if="isNarrowed && !visible.length && !visibleFolders.length && !visibleLevels.length" class="m-0 flex items-center gap-2 p-3 text-sm text-mist">
+        Nothing matches in {{ nameOf(current ?? '') }}.
+        <button v-if="kinds.length" type="button" class="le-btn le-btn-sm le-btn-ghost" @click="kinds = []">Clear the filter</button>
+      </p>
       <div class="grid min-h-0 flex-1 auto-rows-min gap-2 overflow-y-auto p-3" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${tileSize}px, 1fr))` }" @wheel="zoomTiles">
         <button
           v-for="path in visibleFolders"
@@ -334,6 +376,7 @@ function dropOn(folder: string): void {
           draggable="true"
           :class="['flex flex-col items-center gap-1 rounded-xl border-2 p-1.5 text-[11px] font-bold', armedId === entry.id ? 'border-sun bg-sun/10' : 'border-transparent bg-ink-950/50 hover:border-ink-500']"
           @click="emit('pick', entry.id)"
+          @contextmenu.prevent="isDisk(entry.id) && openMenu($event, entry.id)"
           @dragstart="startDrag($event, entry.id, entry.id)"
           @dragend="endDrag"
         >
@@ -345,25 +388,34 @@ function dropOn(folder: string): void {
       </div>
     </div>
     <EditorMenu v-if="menu" :key="`${menu.path}:${menu.x}:${menu.y}`" :x="menu.x" :y="menu.y" :label="labelOf(menu.path)" @close="menu = null">
-      <template v-if="isLevel(menu.path)">
+      <template v-if="isFile(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>
-        <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
+        <button v-if="canEditFiles" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
       </template>
       <template v-else>
       <template v-if="isDisk(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'create', parent: menu.path })">New folder</button>
-        <button v-if="canCreateLevels" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
+        <button v-if="canEditFiles" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
         <template v-if="menu.path !== root">
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
         </template>
       </template>
-      <p class="le-eyebrow m-0 px-2 pt-1 text-mist">Colour</p>
-      <div class="flex items-center justify-between px-2 py-1">
-        <button v-for="color in FOLDER_COLORS" :key="color.hex" type="button" :title="color.name" :aria-label="color.name" :class="['h-5 w-5 rounded-full border-2', colors[menu.path] === color.hex ? 'border-white' : 'border-transparent hover:border-white/50']" :style="{ background: color.hex }" @click="paint(color.hex)" />
-      </div>
-      <button v-if="colors[menu.path]" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="paint(null)">No colour</button>
+      <label class="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs font-bold">
+        Colour
+        <input type="color" class="h-6 w-12 cursor-pointer rounded border border-ink-500 bg-transparent p-0" :value="colors[menu.path] ?? DEFAULT_FOLDER_COLOR" @input="emit('color', menu.path, ($event.target as HTMLInputElement).value)" />
+      </label>
+      <button v-if="colors[menu.path]" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="clearColor">No colour</button>
       </template>
+    </EditorMenu>
+    <EditorMenu v-if="filterMenu" :x="filterMenu.x" :y="filterMenu.y" label="Filter by type" @close="filterMenu = null">
+      <button v-for="row in kindRows" :key="row.kind" type="button" role="checkbox" :aria-checked="kinds.includes(row.kind)" :disabled="!row.count && !kinds.includes(row.kind)" class="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30 disabled:opacity-40" @click="toggleKind(row.kind)">
+        <span class="flex h-4 w-4 items-center justify-center rounded border border-ink-500"><UiIcon v-if="kinds.includes(row.kind)" name="check" :size="12" class="text-sun" /></span>
+        <UiIcon :name="row.icon" :size="14" />
+        <span class="flex-1">{{ row.label }}</span>
+        <span class="opacity-60">{{ row.count }}</span>
+      </button>
+      <button v-if="kinds.length" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="kinds = []">Clear the filter</button>
     </EditorMenu>
     <EditorDialog v-if="removal" :title="`Delete ${nameOf(removal.path)}?`" confirm-label="Delete for good" danger @confirm="confirmDialog" @cancel="dialog = null">
       <p class="m-0">The folder <strong class="text-fog">public/{{ removal.path }}</strong> and everything in it ({{ removal.models }} {{ removal.models === 1 ? 'model' : 'models' }}{{ removal.levels ? `, ${removal.levels} ${removal.levels === 1 ? 'level' : 'levels'}` : '' }}) are erased from the disk. Undo cannot bring them back.</p>
@@ -372,13 +424,17 @@ function dropOn(folder: string): void {
       <p class="m-0">Other levels that use these models will no longer open.</p>
     </EditorDialog>
     <EditorDialog v-else-if="dialog?.kind === 'remove'" :title="`Delete ${labelOf(dialog.path)}?`" confirm-label="Delete for good" danger @confirm="confirmDialog" @cancel="dialog = null">
-      <p class="m-0">The level file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back. The models stay.</p>
+      <p v-if="!isLevel(dialog.path)" class="m-0">The file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back.</p>
+      <p v-if="usedIn(dialog.path)" class="m-0 font-bold text-red-400">Objects of this level that use it are removed too: {{ usedIn(dialog.path) }}.</p>
+      <p v-if="terrainPath === dialog.path" class="m-0 font-bold text-red-400">It is the terrain of this level: it is removed too.</p>
+      <p v-if="!isLevel(dialog.path)" class="m-0">Other levels that use it will no longer open.</p>
+      <p v-if="isLevel(dialog.path)" class="m-0">The level file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back. The models stay.</p>
       <p v-if="openLevel === dialog.path" class="m-0 font-bold text-red-400">This level is open: it stays on screen until you open another one.</p>
     </EditorDialog>
     <EditorDialog v-else-if="dialog" :title="dialog.kind === 'create' ? `New folder in ${nameOf(dialog.parent)}` : `Rename ${labelOf(dialog.path)}`" :confirm-label="dialog.kind === 'create' ? 'Create' : 'Rename'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">
       <input v-model="draftName" type="text" autofocus aria-label="Name" class="le-input py-1.5 text-sm" />
       <p v-if="draftName && nameError" class="m-0 text-red-400">{{ nameError }}</p>
-      <p v-if="dialog.kind === 'rename' && !isLevel(dialog.path)" class="m-0">This renames the real folder. The levels in Content follow.</p>
+      <p v-if="dialog.kind === 'rename' && !isFile(dialog.path)" class="m-0">This renames the real folder. The levels in Content follow.</p>
     </EditorDialog>
   </section>
 </template>
