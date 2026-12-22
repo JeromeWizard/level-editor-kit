@@ -10,6 +10,7 @@ import EditorQuickAdd from './components/EditorQuickAdd.vue'
 import UiIcon from './ui/UiIcon.vue'
 import type { UiIconName } from './ui/icons'
 import { OVERLAY } from './overlay'
+import { typedLetter } from './shortcut'
 import { disposeTree, EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from '../three/map.js'
 import type { Catalog, Level, LevelEnvironment, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
@@ -34,11 +35,11 @@ const host = useHost() as (HTMLElement & { attach?(api: EditorApi): void }) | nu
 
 const HISTORY_LIMIT = 100
 const LIGHT_HEIGHT = 3.2
-const GIZMO_MODES: Array<{ mode: GizmoMode; icon: UiIconName; label: string; key: string }> = [
-  { mode: 'select', icon: 'hand', label: 'Select', key: 'KeyQ' },
-  { mode: 'translate', icon: 'walk', label: 'Move', key: 'KeyW' },
-  { mode: 'rotate', icon: 'rotate-right', label: 'Rotate', key: 'KeyE' },
-  { mode: 'scale', icon: 'box', label: 'Scale', key: 'KeyR' },
+const GIZMO_MODES: Array<{ mode: GizmoMode; icon: UiIconName; label: string; key: string; keyLabel: string }> = [
+  { mode: 'select', icon: 'hand', label: 'Select', key: 'KeyQ', keyLabel: 'Q, A on AZERTY' },
+  { mode: 'translate', icon: 'walk', label: 'Move', key: 'KeyW', keyLabel: 'W, Z on AZERTY' },
+  { mode: 'rotate', icon: 'rotate-right', label: 'Rotate', key: 'KeyE', keyLabel: 'E' },
+  { mode: 'scale', icon: 'box', label: 'Scale', key: 'KeyR', keyLabel: 'R' },
 ]
 
 function snapChoices(values: readonly number[], unit: string): SelectOption[] {
@@ -538,35 +539,36 @@ function stopMovingSun(): void {
 }
 
 function onKeyUp(event: KeyboardEvent): void {
-  if (event.code === 'KeyL' || event.key === 'Control' || event.key === 'Meta') stopMovingSun()
+  if (typedLetter(event) === 'l' || event.key === 'Control' || event.key === 'Meta') stopMovingSun()
 }
 
 function onKeyDown(event: KeyboardEvent): void {
   if (isTypingTarget(event) || editor.value?.isFlying || editor.value?.isTransforming || editor.value?.isWalking) return
   const command = event.metaKey || event.ctrlKey
-  if (command && event.code === 'KeyZ') {
+  const letter = typedLetter(event)
+  if (command && letter === 'z') {
     event.preventDefault()
     if (event.shiftKey) redo()
     else undo()
     return
   }
-  if (command && event.code === 'KeyY') {
+  if (command && letter === 'y') {
     event.preventDefault()
     redo()
     return
   }
-  if (command && event.code === 'KeyG') {
+  if (command && letter === 'g') {
     event.preventDefault()
     if (event.shiftKey) ungroupSelected()
     else groupSelected()
     return
   }
-  if (command && event.code === 'KeyL') {
+  if (command && letter === 'l') {
     event.preventDefault()
     movingSun = active.value !== null
     return
   }
-  if (command && event.code === 'KeyD') {
+  if (command && letter === 'd') {
     event.preventDefault()
     duplicateSelected()
     return
@@ -779,14 +781,14 @@ onUnmounted(() => {
         <div ref="viewportRef" class="absolute inset-0" @pointerdown.capture="dropFocus" />
         <EditorEnvironment v-if="environmentOpen && !walking" class="absolute right-2 top-2 z-10" :environment="level.environment ?? null" @change="changeEnvironment" @close="environmentOpen = false" />
         <p v-if="walking" class="le-panel-glass pointer-events-none absolute bottom-3 left-1/2 m-0 -translate-x-1/2 px-4 py-2 text-sm font-bold">
-          Walking · WASD to move, mouse to look, Esc to leave
+          Walking · WASD (ZQSD on AZERTY) to move, mouse to look, Esc to leave
         </p>
         <div class="le-panel-glass absolute left-2 top-2 flex flex-wrap items-center gap-1 px-2 py-1.5 text-xs font-bold">
           <button
             v-for="m in GIZMO_MODES"
             :key="m.mode"
             type="button"
-            :title="`${m.label} (${m.key.slice(3)})`"
+            :title="`${m.label} (${m.keyLabel})`"
             :class="['le-btn le-btn-sm px-2', gizmoMode === m.mode ? 'le-btn-sun' : 'le-btn-ghost']"
             @mousedown.prevent
             @click="chooseTool(m.mode)"

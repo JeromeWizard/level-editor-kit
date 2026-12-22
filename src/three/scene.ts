@@ -955,13 +955,13 @@ export class EditorScene {
     try {
       await this.renderer.domElement.requestPointerLock()
     } catch (error) {
-      this.onError(`Mouse look needs pointer lock (${error instanceof Error ? error.message : String(error)}). WASD still walks, Escape leaves.`)
+      this.onError(`Mouse look needs pointer lock (${error instanceof Error ? error.message : String(error)}). WASD (ZQSD on AZERTY) still walks, Escape leaves.`)
     }
     return true
   }
 
   private readonly onPointerLockError = (): void => {
-    if (this.walking) this.onError('Mouse look needs pointer lock, which the browser refused. WASD still walks, Escape leaves.')
+    if (this.walking) this.onError('Mouse look needs pointer lock, which the browser refused. WASD (ZQSD on AZERTY) still walks, Escape leaves.')
   }
 
   stopWalk(): void {

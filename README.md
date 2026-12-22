@@ -279,6 +279,9 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 
 ## Controls
 
+Keys are named after a QWERTY keyboard. On AZERTY, fly and walk with Z Q S D, go down with A, and pick the tools with
+A / Z / E / R: these keys go by their place on the keyboard. Ctrl/Cmd shortcuts go by their letter.
+
 | Input | Action |
 |---|---|
 | Left drag | Orbit |
