@@ -268,7 +268,7 @@ watch(level, () => emitEvent('level-change', { level: getLevel() }), { deep: tru
 
 const dirty = computed(() => JSON.stringify(level.value) !== savedSnapshot.value)
 
-const hasLevelFiles = computed(() => listing.value !== null && !!props.content?.readLevel && !!props.content.createLevel && !!props.content.saveLevel)
+const hasLevelFiles = computed(() => listing.value !== null && !!props.content?.readLevel && !!props.content.createLevel && !!props.content.saveLevel && !!props.content.removeLevel)
 const hasUnsavedWork = computed(() => dirty.value || (levelPath.value === null && (level.value.objects.length > 0 || !!level.value.terrain)))
 
 watch(levelPath, (path) => {
@@ -565,6 +565,17 @@ function removeFolder(path: string): void {
       if (levelPath.value !== null && isWithin(levelPath.value, path)) levelPath.value = null
       selectedIds.value = selectedIds.value.filter((id) => level.value.objects.some((p) => p.id === id))
       status.value = { kind: 'ok', text: `Deleted ${nameOf(path)}.${used ? ` Objects removed from the level: ${used}. Save it.` : ''}` }
+    },
+  )
+}
+
+function removeLevel(path: string): void {
+  void changeContent(
+    (content) => content.removeLevel!(path),
+    () => {
+      const wasOpen = levelPath.value === path
+      if (wasOpen) levelPath.value = null
+      status.value = { kind: 'ok', text: `Deleted ${levelName(path)}.${wasOpen ? ' It is still on screen: Save makes a new file from it.' : ''}` }
     },
   )
 }
@@ -1064,6 +1075,7 @@ onUnmounted(() => {
       @open-level="levelToOpen = $event"
       @move="moveInContent"
       @remove="removeFolder"
+      @remove-level="removeLevel"
       @color="colorFolder"
     />
     <EditorMapDialog v-if="loadingMap" :can-reset="level.terrain !== undefined && !!map" @load="loadMap" @reset="useProjectMap" @cancel="loadingMap = false" />

@@ -89,6 +89,14 @@ describe('content folder', () => {
     expect(content.readLevel(path)).toEqual({ version: 3 })
     content.move(path, 'level-editor/farm.level.json')
     expect(content.list().levels).toEqual(['level-editor/farm.level.json'])
+    content.removeLevel('level-editor/farm.level.json')
+    expect(content.list().levels).toEqual([])
+  })
+
+  it.each(['level-editor/Props', 'level-editor/Props/crate.glb', 'level-editor/none.level.json', 'level-editor/../secret.txt'])('never removes %s as a level', (path) => {
+    expect(() => content.removeLevel(path)).toThrow()
+    expect(existsSync(join(content.root, 'Props', 'crate.glb'))).toBe(true)
+    expect(existsSync(join(base, 'secret.txt'))).toBe(true)
   })
 
   it('keeps the saved level when the new content is not JSON', () => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { folderOf, isWithin, levelName, movedPath, nameOf } from '../../core/content.js'
+import { folderOf, isWithin, LEVEL_EXTENSION, levelName, movedPath, nameOf } from '../../core/content.js'
 import { nameProblem } from '../names'
 import UiIcon from '../ui/UiIcon.vue'
 import { TYPE_ICONS, type UiIconName } from '../ui/icons'
@@ -52,6 +52,7 @@ const emit = defineEmits<{
   openLevel: [path: string]
   move: [from: string, to: string]
   remove: [path: string]
+  removeLevel: [path: string]
   color: [path: string, hex: string | null]
 }>()
 
@@ -115,6 +116,10 @@ const nameError = computed(() => {
   if (problem) return problem
   const open = dialog.value
   if (!open || open.kind === 'remove') return null
+  if (open.kind === 'rename' && isLevel(open.path)) {
+    const path = `${folderOf(open.path)}/${name}${LEVEL_EXTENSION}`.toLowerCase()
+    return props.levels.some((l) => l.toLowerCase() === path && l !== open.path) ? 'A level already has this name here.' : null
+  }
   const path = `${open.kind === 'create' ? open.parent : folderOf(open.path)}/${name}`
   const taken = props.diskFolders.some((f) => f.toLowerCase() === path.toLowerCase() && !(open.kind === 'rename' && f === open.path))
   return taken ? 'A folder already has this name here.' : null
@@ -122,9 +127,17 @@ const nameError = computed(() => {
 
 const removal = computed(() => {
   const open = dialog.value
-  if (open?.kind !== 'remove') return null
+  if (open?.kind !== 'remove' || isLevel(open.path)) return null
   return { path: open.path, models: props.entries.filter((e) => isWithin(e.folder, open.path)).length, levels: props.levels.filter((l) => isWithin(l, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
 })
+
+function isLevel(path: string): boolean {
+  return props.levels.includes(path)
+}
+
+function labelOf(path: string): string {
+  return isLevel(path) ? levelName(path) : nameOf(path)
+}
 
 function isDisk(path: string): boolean {
   return props.root !== null && isWithin(path, props.root)
@@ -161,7 +174,7 @@ function createLevel(folder: string): void {
 }
 
 function openDialog(next: Dialog): void {
-  draftName.value = next.kind === 'rename' ? nameOf(next.path) : ''
+  draftName.value = next.kind === 'rename' ? labelOf(next.path) : ''
   dialog.value = next
   menu.value = null
 }
@@ -178,8 +191,11 @@ function confirmDialog(): void {
   if (!open || (open.kind !== 'remove' && nameError.value)) return
   dialog.value = null
   const name = draftName.value.trim()
-  if (open.kind === 'remove') emit('remove', open.path)
-  else if (open.kind === 'rename') move(open.path, `${folderOf(open.path)}/${name}`)
+  if (open.kind === 'remove') {
+    if (isLevel(open.path)) emit('removeLevel', open.path)
+    else emit('remove', open.path)
+  }
+  else if (open.kind === 'rename') move(open.path, `${folderOf(open.path)}/${name}${isLevel(open.path) ? LEVEL_EXTENSION : ''}`)
   else {
     chosen.value = `${open.parent}/${name}`
     closed.value = closed.value.filter((c) => c !== open.parent)
@@ -302,6 +318,7 @@ function dropOn(folder: string): void {
           :aria-current="openLevel === path"
           :class="['flex flex-col items-center gap-1 rounded-xl border-2 p-1.5 text-[11px] font-bold', openLevel === path ? 'border-mint bg-mint/10' : 'border-transparent bg-ink-950/50 hover:border-ink-500']"
           @dblclick="emit('openLevel', path)"
+          @contextmenu.prevent="openMenu($event, path)"
           @keydown.enter.prevent="emit('openLevel', path)"
           @dragstart="startDrag($event, path)"
           @dragend="endDrag"
@@ -327,7 +344,12 @@ function dropOn(folder: string): void {
         </button>
       </div>
     </div>
-    <EditorMenu v-if="menu" :key="`${menu.path}:${menu.x}:${menu.y}`" :x="menu.x" :y="menu.y" :label="nameOf(menu.path)" @close="menu = null">
+    <EditorMenu v-if="menu" :key="`${menu.path}:${menu.x}:${menu.y}`" :x="menu.x" :y="menu.y" :label="labelOf(menu.path)" @close="menu = null">
+      <template v-if="isLevel(menu.path)">
+        <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>
+        <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
+      </template>
+      <template v-else>
       <template v-if="isDisk(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'create', parent: menu.path })">New folder</button>
         <button v-if="canCreateLevels" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
@@ -341,6 +363,7 @@ function dropOn(folder: string): void {
         <button v-for="color in FOLDER_COLORS" :key="color.hex" type="button" :title="color.name" :aria-label="color.name" :class="['h-5 w-5 rounded-full border-2', colors[menu.path] === color.hex ? 'border-white' : 'border-transparent hover:border-white/50']" :style="{ background: color.hex }" @click="paint(color.hex)" />
       </div>
       <button v-if="colors[menu.path]" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="paint(null)">No colour</button>
+      </template>
     </EditorMenu>
     <EditorDialog v-if="removal" :title="`Delete ${nameOf(removal.path)}?`" confirm-label="Delete for good" danger @confirm="confirmDialog" @cancel="dialog = null">
       <p class="m-0">The folder <strong class="text-fog">public/{{ removal.path }}</strong> and everything in it ({{ removal.models }} {{ removal.models === 1 ? 'model' : 'models' }}{{ removal.levels ? `, ${removal.levels} ${removal.levels === 1 ? 'level' : 'levels'}` : '' }}) are erased from the disk. Undo cannot bring them back.</p>
@@ -348,10 +371,14 @@ function dropOn(folder: string): void {
       <p v-if="removal.terrain" class="m-0 font-bold text-red-400">The terrain of this level is in this folder: it is removed too.</p>
       <p class="m-0">Other levels that use these models will no longer open.</p>
     </EditorDialog>
-    <EditorDialog v-else-if="dialog" :title="dialog.kind === 'create' ? `New folder in ${nameOf(dialog.parent)}` : `Rename ${nameOf(dialog.path)}`" :confirm-label="dialog.kind === 'create' ? 'Create' : 'Rename'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">
-      <input v-model="draftName" type="text" autofocus aria-label="Folder name" class="le-input py-1.5 text-sm" />
+    <EditorDialog v-else-if="dialog?.kind === 'remove'" :title="`Delete ${labelOf(dialog.path)}?`" confirm-label="Delete for good" danger @confirm="confirmDialog" @cancel="dialog = null">
+      <p class="m-0">The level file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back. The models stay.</p>
+      <p v-if="openLevel === dialog.path" class="m-0 font-bold text-red-400">This level is open: it stays on screen until you open another one.</p>
+    </EditorDialog>
+    <EditorDialog v-else-if="dialog" :title="dialog.kind === 'create' ? `New folder in ${nameOf(dialog.parent)}` : `Rename ${labelOf(dialog.path)}`" :confirm-label="dialog.kind === 'create' ? 'Create' : 'Rename'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">
+      <input v-model="draftName" type="text" autofocus aria-label="Name" class="le-input py-1.5 text-sm" />
       <p v-if="draftName && nameError" class="m-0 text-red-400">{{ nameError }}</p>
-      <p v-if="dialog.kind === 'rename'" class="m-0">This renames the real folder. The levels in Content follow.</p>
+      <p v-if="dialog.kind === 'rename' && !isLevel(dialog.path)" class="m-0">This renames the real folder. The levels in Content follow.</p>
     </EditorDialog>
   </section>
 </template>

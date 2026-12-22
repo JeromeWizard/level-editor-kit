@@ -135,11 +135,17 @@ export function openContent(directory) {
     return path
   }
 
+  function removeLevel(path) {
+    const target = locateLevel(path)
+    if (!existsSync(target) || !statSync(target).isFile()) throw new Error(`"${path}" is not a level`)
+    rmSync(target)
+  }
+
   function removeFolder(path) {
     const target = locateChild(path)
     if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`"${path}" is not a folder`)
     rmSync(target, { recursive: true })
   }
 
-  return { root, name, list, create, move, addMap, addModel, readLevel, saveLevel, removeFolder }
+  return { root, name, list, create, move, addMap, addModel, readLevel, saveLevel, removeLevel, removeFolder }
 }

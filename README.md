@@ -249,11 +249,12 @@ With `editor.content`, each level is a `.level.json` file in the content folder,
 
 - Double-click a level to open it. The editor asks first, and warns when the current level has unsaved changes.
 - Right click on a folder, then **New level**, for an empty one. **Load map…** makes one from your map.
+- Right click on a level renames or deletes it. Drag it onto a folder to move it. Deleting cannot be undone.
 - **Save** writes the file of the open level, which has a green frame. A level that has no file yet asks for a name.
 - The editor opens the last level again when it starts, in the same browser.
 
 A custom `ContentAdapter` supports this with `levels` in its listing, `readLevel(path)`, `createLevel(path, level)`,
-which must refuse an existing file, and `saveLevel(path, level)`. The storage adapter is then only read, when no level
+which must refuse an existing file, `saveLevel(path, level)` and `removeLevel(path)`. The storage adapter is then only read, when no level
 was opened before.
 
 ### Storage adapter

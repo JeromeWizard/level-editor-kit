@@ -19,6 +19,7 @@ export interface ContentAdapter {
   readLevel?(path: string): Promise<unknown>
   createLevel?(path: string, level: Level): Promise<void>
   saveLevel?(path: string, level: Level): Promise<void>
+  removeLevel?(path: string): Promise<void>
   watch?(onChange: () => void): () => void
 }
 
@@ -59,6 +60,7 @@ export function projectContent(): ContentAdapter {
     async saveLevel(path, level) {
       await upload(`levels?path=${encodeURIComponent(path)}`, levelFile(level))
     },
+    removeLevel: (path) => send({ action: 'removeLevel', path }),
     watch(onChange) {
       const source = new EventSource(`${ENDPOINT}/events`)
       source.addEventListener('message', onChange)
