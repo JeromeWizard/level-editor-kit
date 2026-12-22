@@ -83,10 +83,15 @@ const current = computed(() => {
   return folders.value.find((f) => props.entries.some((e) => isWithin(e.folder, f))) ?? folders.value[0] ?? null
 })
 
-const visible = computed(() => {
-  const query = search.value.trim().toLowerCase()
-  return props.entries.filter((e) => current.value !== null && isWithin(e.folder, current.value) && (!query || e.label.toLowerCase().includes(query)))
-})
+const query = computed(() => search.value.trim().toLowerCase())
+
+const visibleFolders = computed(() =>
+  folders.value.filter((path) => (query.value ? path !== current.value && isWithin(path, current.value!) && nameOf(path).toLowerCase().includes(query.value) : folderOf(path) === current.value)),
+)
+
+const visible = computed(() =>
+  props.entries.filter((e) => (query.value ? isWithin(e.folder, current.value!) && e.label.toLowerCase().includes(query.value) : e.folder === current.value)),
+)
 
 const nameError = computed(() => {
   const name = draftName.value.trim()
@@ -116,6 +121,12 @@ function iconOf(entry: ContentEntry): UiIconName {
 function openFolder(path: string): void {
   if (current.value === path || closed.value.includes(path)) toggleFolder(path)
   chosen.value = path
+}
+
+function enterFolder(path: string): void {
+  chosen.value = path
+  closed.value = closed.value.filter((c) => c === path || !isWithin(path, c))
+  search.value = ''
 }
 
 function toggleFolder(path: string): void {
@@ -231,8 +242,26 @@ function dropOn(folder: string): void {
         <UiIcon name="search" :size="16" class="text-mist" />
         <input v-model="search" type="search" placeholder="Search" class="le-input py-1 text-sm" />
       </div>
-      <p v-if="!visible.length && !search && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
+      <p v-if="!visible.length && !visibleFolders.length && !query && current && isDisk(current)" class="m-0 p-3 text-sm text-mist">This folder is empty. Drop .glb or .gltf files in public/{{ current }}, or drag items here from another folder.</p>
       <div class="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 overflow-y-auto p-3">
+        <button
+          v-for="path in visibleFolders"
+          :key="path"
+          type="button"
+          :title="path"
+          :draggable="isDisk(path) && path !== root"
+          :class="['flex flex-col items-center gap-1 rounded-xl border-2 p-1.5 text-[11px] font-bold', dropTarget === path ? 'border-sun bg-sun/20' : 'border-transparent bg-ink-950/50 hover:border-ink-500']"
+          @click="enterFolder(path)"
+          @contextmenu.prevent="openMenu($event, path)"
+          @dragstart="startDrag($event, path)"
+          @dragend="endDrag"
+          @dragover="overFolder($event, path)"
+          @dragleave="dropTarget = null"
+          @drop.prevent="dropOn(path)"
+        >
+          <span class="flex aspect-square w-full items-center justify-center rounded-lg bg-ink-800 text-mist"><UiIcon name="folder" :size="40" :fill="colors[path] !== undefined" :style="{ color: colors[path] }" /></span>
+          <span class="w-full truncate">{{ nameOf(path) }}</span>
+        </button>
         <button
           v-for="entry in visible"
           :key="entry.id"

@@ -67,6 +67,7 @@ editor.content = projectContent()
 
 The dev server creates `public/level-editor/` when it starts. In the content browser:
 
+- A folder shows only what is directly in it: click a subfolder to enter it. Search looks in the subfolders too.
 - **+** or right click on a folder: new folder. Right click also renames, deletes and colours it.
 - Drag a model or a folder onto another folder to move it.
 
