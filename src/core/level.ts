@@ -1,11 +1,16 @@
 import type { Catalog, Level, LevelObject, ObjectType, PropertyDef, PropertyValue, Transform, Vec3 } from './types.js'
+import { nameOf } from './content.js'
+import { NEUTRAL_WARMTH } from './light-color.js'
 
 export const LEVEL_VERSION = 1
 export const MAX_LIGHTS = 8
 const HEX = /^#[0-9a-f]{6}$/i
 
+const WARMTH: PropertyDef = { key: 'warmth', label: 'Warmth K', type: 'number', default: NEUTRAL_WARMTH, min: 1500, max: 12000, step: 100 }
+
 const LIGHT_PROPERTIES: PropertyDef[] = [
   { key: 'color', label: 'Colour', type: 'color', default: '#ffd9a0' },
+  WARMTH,
   { key: 'intensity', label: 'Intensity', type: 'number', default: 20, min: 0.1, max: 50 },
   { key: 'range', label: 'Range m', type: 'number', default: 6, min: 0.5, max: 20 },
 ]
@@ -23,14 +28,47 @@ export const LIGHT_TYPES: ObjectType[] = [
       { key: 'pitch', label: 'Aim down °', type: 'number', default: 90, min: -90, max: 90 },
     ],
   },
+  {
+    id: 'light_sun',
+    label: 'Sun light',
+    category: 'Lights',
+    model: '',
+    properties: [
+      { key: 'color', label: 'Colour', type: 'color', default: '#ffffff' },
+      WARMTH,
+      { key: 'intensity', label: 'Intensity', type: 'number', default: 2, min: 0.1, max: 10 },
+      { key: 'pitch', label: 'Aim down °', type: 'number', default: 50, min: -90, max: 90 },
+    ],
+  },
 ]
+
+export const SHAPE_TYPES: ObjectType[] = [
+  { id: 'shape_cube', label: 'Cube', category: 'Shapes', model: '' },
+  { id: 'shape_sphere', label: 'Sphere', category: 'Shapes', model: '' },
+  { id: 'shape_cylinder', label: 'Cylinder', category: 'Shapes', model: '' },
+  { id: 'shape_cone', label: 'Cone', category: 'Shapes', model: '' },
+  { id: 'shape_pyramid', label: 'Pyramid', category: 'Shapes', model: '' },
+  { id: 'shape_rectangle', label: 'Rectangle', category: 'Shapes', model: '' },
+  { id: 'shape_circle', label: 'Circle', category: 'Shapes', model: '' },
+  { id: 'shape_triangle', label: 'Triangle', category: 'Shapes', model: '' },
+]
+
+const BUILT_IN_TYPES = [...LIGHT_TYPES, ...SHAPE_TYPES]
 
 export function isLight(typeId: string): boolean {
   return LIGHT_TYPES.some((t) => t.id === typeId)
 }
 
+export function isShape(typeId: string): boolean {
+  return SHAPE_TYPES.some((t) => t.id === typeId)
+}
+
 function typeById(catalog: Catalog, typeId: unknown): ObjectType | undefined {
-  return catalog.types.find((t) => t.id === typeId) ?? LIGHT_TYPES.find((t) => t.id === typeId)
+  return catalog.types.find((t) => t.id === typeId) ?? BUILT_IN_TYPES.find((t) => t.id === typeId)
+}
+
+function copyJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
 }
 
 export function emptyLevel(): Level {
@@ -48,7 +86,7 @@ export function validateCatalog(catalog: Catalog): void {
   for (const type of catalog.types) {
     if (!type.id) throw new Error('Object type without id')
     if (seen.has(type.id)) throw new Error(`Duplicate object type "${type.id}"`)
-    if (isLight(type.id)) throw new Error(`Object type "${type.id}" is reserved for the built-in lights`)
+    if (isLight(type.id) || isShape(type.id)) throw new Error(`Object type "${type.id}" is reserved for the built-in lights and shapes`)
     seen.add(type.id)
     if (!type.model) throw new Error(`Object type "${type.id}" has no model`)
     if (typeof type.label !== 'string' || typeof type.category !== 'string') throw new Error(`Object type "${type.id}" needs a text label and category`)
@@ -97,6 +135,11 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
   if (level.version !== LEVEL_VERSION) return [`Unsupported level version ${String(level.version)}`]
   if (!Array.isArray(level.objects)) return ['Level has no objects array']
   if (level.name !== undefined && typeof level.name !== 'string') return ['Level name must be text']
+  if (level.folderColors !== undefined) {
+    if (!isPlainObject(level.folderColors)) return ['Level folderColors must be an object']
+    const broken = Object.entries(level.folderColors).find(([, color]) => typeof color !== 'string' || !HEX.test(color))
+    if (broken) return [`Folder "${broken[0]}" must have a #rrggbb color`]
+  }
   const errors: string[] = []
   const ids = new Set<string>()
   level.objects.forEach((raw: unknown, index) => {
@@ -122,6 +165,7 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
     if (!isPlainObject(obj.properties)) return errors.push(`${where}: properties must be an object`)
     const defs = type.properties ?? []
     for (const def of defs) {
+      if (def === WARMTH && obj.properties[def.key] === undefined) continue
       const error = propertyError(def, obj.properties[def.key])
       if (error) errors.push(`${where}: ${error}`)
     }
@@ -135,7 +179,9 @@ export function validateLevel(value: unknown, catalog: Catalog): string[] {
 export function parseLevel(value: unknown, catalog: Catalog): Level {
   const errors = validateLevel(value, catalog)
   if (errors.length) throw new Error(`Invalid level:\n${errors.join('\n')}`)
-  return structuredClone(value as Level)
+  const level = copyJson(value as Level)
+  for (const object of level.objects) if (isLight(object.type)) object.properties.warmth ??= WARMTH.default
+  return level
 }
 
 export function nextId(level: Level, prefix: string): string {
@@ -145,11 +191,25 @@ export function nextId(level: Level, prefix: string): string {
   return `${prefix}_${n}`
 }
 
+function idPrefix(typeId: string): string {
+  return nameOf(typeId).replace(/\.(glb|gltf)$/i, '')
+}
+
+function defaultProperties(type: ObjectType): Record<string, PropertyValue> {
+  return Object.fromEntries((type.properties ?? []).map((p) => [p.key, p.default]))
+}
+
+export function changeLightType(object: LevelObject, typeId: string): LevelObject {
+  const type = LIGHT_TYPES.find((t) => t.id === typeId)
+  if (!type) throw new Error(`"${typeId}" is not a light type`)
+  const kept = (type.properties ?? []).filter((def) => propertyError(def, object.properties[def.key]) === null)
+  return { ...object, type: typeId, properties: { ...defaultProperties(type), ...Object.fromEntries(kept.map((def) => [def.key, object.properties[def.key]!])) } }
+}
+
 export function addObject(level: Level, catalog: Catalog, typeId: string, position: Vec3): { level: Level; id: string } {
   const type = findType(catalog, typeId)
-  const id = nextId(level, type.id)
-  const properties: Record<string, PropertyValue> = Object.fromEntries((type.properties ?? []).map((p) => [p.key, p.default]))
-  const object: LevelObject = { id, type: type.id, position: [...position], rotation: [0, 0, 0], scale: [1, 1, 1], properties }
+  const id = nextId(level, idPrefix(type.id))
+  const object: LevelObject = { id, type: type.id, position: [...position], rotation: [0, 0, 0], scale: [1, 1, 1], properties: defaultProperties(type) }
   return { level: { ...level, objects: [...level.objects, object] }, id }
 }
 
@@ -200,13 +260,13 @@ export function duplicateObjects(level: Level, ids: readonly string[], offset: V
   const copiedPerGroup = new Map<string, number>()
   for (const o of sources) if (o.group) copiedPerGroup.set(o.group, (copiedPerGroup.get(o.group) ?? 0) + 1)
   for (const source of sources) {
-    const id = nextId(next, source.type)
+    const id = nextId(next, idPrefix(source.type))
     let group = source.group && copiedPerGroup.get(source.group)! > 1 ? source.group : undefined
     if (group) {
       if (!groupMap.has(group)) groupMap.set(group, nextGroupId(next, [...groupMap.values()]))
       group = groupMap.get(group)
     }
-    const { group: _, ...rest } = structuredClone(source)
+    const { group: _, ...rest } = copyJson(source)
     const copy: LevelObject = {
       ...rest,
       id,

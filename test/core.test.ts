@@ -2,13 +2,19 @@ import { describe, expect, it } from 'vitest'
 import {
   History,
   addObject,
+  changeLightType,
+  contentTypes,
   duplicateObjects,
   emptyLevel,
   expandGroups,
   groupObjects,
+  lightColor,
   localStorageAdapter,
+  moveContent,
   parseLevel,
+  removeContent,
   removeObjects,
+  setFolderColor,
   setMaterialColor,
   setProperty,
   setTransforms,
@@ -207,5 +213,86 @@ describe('lights and material colours', () => {
   it('checks the level name', () => {
     expect(validateLevel({ ...emptyLevel(), name: 3 }, catalog)).toEqual(['Level name must be text'])
     expect(validateLevel({ ...emptyLevel(), name: 'Docks' }, catalog)).toEqual([])
+  })
+})
+
+describe('reactive levels', () => {
+  const reactive = <T extends object>(value: T): T => new Proxy(value, {
+    get: (target, key) => {
+      const inner = Reflect.get(target, key) as unknown
+      return typeof inner === 'object' && inner !== null ? reactive(inner) : inner
+    },
+  })
+
+  it('duplicates and parses a level wrapped in proxies, as Vue does', () => {
+    const { level, id } = addObject(emptyLevel(), catalog, 'crate', [0, 0, 0])
+    expect(duplicateObjects(reactive(level), [id]).level.objects).toHaveLength(2)
+    expect(parseLevel(reactive(level), catalog)).toEqual(level)
+  })
+})
+
+describe('content folders', () => {
+  const disk: Catalog = { types: contentTypes({ base: '/', models: ['ed/Props/old crate.glb', 'ed/PropsB/lamp.gltf'] }) }
+  const start = () => {
+    let level = addObject(emptyLevel(), disk, 'ed/Props/old crate.glb', [0, 0, 0]).level
+    level = addObject(level, disk, 'ed/PropsB/lamp.gltf', [0, 0, 0]).level
+    level = setFolderColor(level, 'ed/Props', '#ff0000')
+    return setFolderColor(level, 'ed/PropsB', '#00ff00')
+  }
+
+  it('turns files into types with a readable label and an encoded url', () => {
+    expect(disk.types[0]).toEqual({ id: 'ed/Props/old crate.glb', label: 'old crate', category: 'ed/Props', model: '/ed/Props/old%20crate.glb' })
+    expect(start().objects.map((o) => o.id)).toEqual(['old crate_1', 'lamp_1'])
+  })
+
+  it('follows a renamed folder without touching a folder with a longer name', () => {
+    const level = moveContent(start(), 'ed/Props', 'ed/Town/Things')
+    expect(level.objects.map((o) => o.type)).toEqual(['ed/Town/Things/old crate.glb', 'ed/PropsB/lamp.gltf'])
+    expect(level.folderColors).toEqual({ 'ed/Town/Things': '#ff0000', 'ed/PropsB': '#00ff00' })
+  })
+
+  it('removes the objects and the colour of a deleted folder only', () => {
+    const level = removeContent(start(), 'ed/Props')
+    expect(level.objects.map((o) => o.id)).toEqual(['lamp_1'])
+    expect(level.folderColors).toEqual({ 'ed/PropsB': '#00ff00' })
+    expect(removeContent(level, 'ed/PropsB').folderColors).toBeUndefined()
+  })
+
+  it('checks folder colours', () => {
+    expect(validateLevel({ ...emptyLevel(), folderColors: { a: 'red' } }, catalog)).toEqual(['Folder "a" must have a #rrggbb color'])
+    expect(setFolderColor(setFolderColor(emptyLevel(), 'a', '#ffffff'), 'a', null).folderColors).toBeUndefined()
+  })
+})
+
+describe('light warmth and shapes', () => {
+  it('leaves the colour alone at 6500 K, warms below and cools above', () => {
+    expect(lightColor('#ffd9a0', 6500)).toBe('#ffd9a0')
+    const [warm, cool] = [lightColor('#ffffff', 2700), lightColor('#ffffff', 12000)]
+    expect(warm.slice(1, 3)).toBe('ff')
+    expect(parseInt(warm.slice(5), 16)).toBeLessThan(150)
+    expect(parseInt(cool.slice(1, 3), 16)).toBeLessThan(220)
+    expect(cool.slice(5)).toBe('ff')
+    expect(lightColor('#ffffff', 1500)).toMatch(/^#ff[0-9a-f]{2}00$/)
+  })
+
+  it('opens a level saved before warmth existed', () => {
+    const { level } = addObject(emptyLevel(), catalog, 'light_point', [0, 0, 0])
+    delete level.objects[0]!.properties.warmth
+    expect(validateLevel(level, catalog)).toEqual([])
+    expect(parseLevel(level, catalog).objects[0]!.properties.warmth).toBe(6500)
+  })
+
+  it('changes a light type, keeping only the values the new type accepts', () => {
+    const { level } = addObject(emptyLevel(), catalog, 'light_point', [0, 0, 0])
+    const spot = { ...level.objects[0]!, properties: { color: '#112233', warmth: 3000, intensity: 40, range: 9 } }
+    const sun = changeLightType(spot, 'light_sun')
+    expect(sun).toMatchObject({ type: 'light_sun', properties: { color: '#112233', warmth: 3000, intensity: 2, pitch: 50 } })
+    expect(validateLevel({ ...level, objects: [sun] }, catalog)).toEqual([])
+  })
+
+  it('places a shape that needs no catalog entry', () => {
+    const { level, id } = addObject(emptyLevel(), catalog, 'shape_cube', [0, 0, 0])
+    expect(id).toBe('shape_cube_1')
+    expect(validateLevel(level, catalog)).toEqual([])
   })
 })

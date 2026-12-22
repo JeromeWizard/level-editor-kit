@@ -37,6 +37,7 @@ export interface LevelObject {
 export interface Level {
   version: 1
   name?: string
+  folderColors?: Record<string, string>
   objects: LevelObject[]
 }
 

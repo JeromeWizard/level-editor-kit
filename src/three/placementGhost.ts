@@ -79,8 +79,8 @@ export function createPlacementGhost() {
     materials.length = 0
   }
 
-    function showPlaceholder(colorHex: string): void {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), makeGhostMaterial(colorHex))
+  function showPlaceholder(colorHex: string, geometry: THREE.BufferGeometry = new THREE.BoxGeometry(1, 1, 1)): void {
+    const mesh = new THREE.Mesh(geometry, makeGhostMaterial(colorHex))
     mesh.userData.ownGeometry = true
     mesh.renderOrder = GHOST_RENDER_ORDER
     setContent(mesh)

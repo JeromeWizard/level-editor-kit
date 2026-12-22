@@ -8,7 +8,9 @@ A level editor in the spirit of the Unreal Engine editor, for three.js games. It
 - **Outliner**: every placed object with search and sortable columns, hide it in the editor, shift-click to multi-select.
 - **Details**: a Tweakpane transform panel, the properties you declared for that type, and a colour per material slot
   (colour picker with recent colours and an eyedropper).
-- **Content browser**: your object types by category and group, with search, plus built-in point and spot lights.
+- **Content browser**: a real folder of your project, where you create, rename, colour and delete folders, next to the
+  object types you declare in code.
+- **Add menu**: default shapes and lights, from the toolbar or with Shift + right click.
 - **Undo / redo**, duplicate, delete, groups, resizable and collapsible panels.
 
 The interface is a Vue 3 app shipped as a custom element: Vue, Tweakpane, the styles and the fonts are bundled inside
@@ -42,9 +44,46 @@ npm install level-editor-kit three
 Importing `level-editor-kit` registers the `<level-editor>` element. The editor starts once `catalog` and `map` are set.
 Give the element a height.
 
+## The content folder
+
+With Vite, the editor gets a folder of its own in your project. Drop `.glb` or `.gltf` files in it: they show up in
+the content browser without a restart.
+
+```ts
+// vite.config.ts
+import levelEditor from 'level-editor-kit/vite'
+
+export default { plugins: [levelEditor()] }   // levelEditor({ folder: 'my-models' }) for another name
+```
+
+```ts
+import { projectContent } from 'level-editor-kit'
+
+editor.content = projectContent()
+```
+
+The dev server creates `public/level-editor/` when it starts. In the content browser:
+
+- **+** or right click on a folder: new folder. Right click also renames, deletes and colours it.
+- Drag a model or a folder onto another folder to move it.
+
+**These actions change the real files.** Deleting a folder erases its files from the disk, and undo cannot bring them
+back. The editor asks first and says how many models and objects go with it.
+
+A model's type id is its path, for example `level-editor/Props/crate.glb`. When you rename or move one, the open level
+follows; save it to keep the link. Other levels that use it have to be updated by hand. A `.gltf` that points to
+separate files (`.bin`, textures) can only move together with its folder.
+
+Folder colours are saved in the level, in `folderColors`. Folders that come from the catalog can be coloured only.
+
+The file actions exist only on the Vite dev server. The folder is in `public/`, so its models ship with your build and
+your game loads them at `/level-editor/…`. To validate a level that uses them, add their types to the catalog with
+`contentTypes(listing)` from `level-editor-kit/core`. For another dev server, write your own `ContentAdapter`.
+
 ## Declare your object types
 
-The catalog is a plain object. Each type has a glTF model and, optionally, properties shown in the Details panel.
+The content folder is optional: you can also declare types in code, which is how a type gets its own properties. The
+catalog is a plain object. Each type has a glTF model and, optionally, properties shown in the Details panel.
 
 ```ts
 import type { Catalog } from 'level-editor-kit'
@@ -77,8 +116,18 @@ rule show an error in the toolbar and fire `editor-error`.
 Properties are data for your game. The editor stores them; it does not change how the model looks. Number properties
 show in the Transform panel, the others below it.
 
-The ids `light_point` and `light_spot` are reserved: the editor adds them to the content browser under **Lights**
-(colour, intensity, range; the spot also has a cone and an aim angle in degrees). A level holds at most 8 lights.
+### Shapes and lights
+
+The editor adds its own types, so their ids are reserved:
+
+- **Shapes**: `shape_cube`, `shape_sphere`, `shape_cylinder`, `shape_cone`, `shape_pyramid`, `shape_rectangle`,
+  `shape_circle`, `shape_triangle`. Their colour is the `Surface` material slot.
+- **Lights**: `light_point`, `light_spot`, `light_sun`. Each has a type, a colour, a warmth in kelvins and an
+  intensity. Point and spot lights have a range, the spot a cone, and the spot and the sun an aim angle in degrees. A
+  level holds at most 8 lights.
+
+Warmth tints the colour: 6500 K leaves it as it is, lower is warmer, higher is colder. To get the same light in your
+game, use `lightColor(color, warmth)` from `level-editor-kit/core`.
 
 ### Material colours
 
@@ -120,8 +169,8 @@ The editor works on a JSON level document:
 }
 ```
 
-Rotation is in radians, Euler order YXZ; the Details panel edits the Y rotation in degrees. `name`, `group` and
-`materials` are present only when set.
+Rotation is in radians, Euler order YXZ; the Details panel edits it in degrees. `name`, `group`, `materials` and
+`folderColors` are present only when set.
 
 Give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
 `fileAdapter` does), and the Open… and Save buttons use it. If the stored level cannot be loaded (invalid JSON, a type
@@ -160,7 +209,7 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 
 | Member | |
 |---|---|
-| `catalog`, `map`, `storage` | Properties, see above. The catalog is read once, when the editor starts: to change it, create a new element |
+| `catalog`, `map`, `storage`, `content` | Properties, see above. The catalog and `content` are read once, when the editor starts: to change it, create a new element |
 | `getLevel()` | Copy of the current level |
 | `loadLevel(json)` | Validate and show a level, clears undo history |
 | `level-change` event | `detail.level` after every edit |
@@ -172,13 +221,15 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 | Input | Action |
 |---|---|
 | Left drag | Orbit |
-| Right button held + W A S D, Q E, Shift | Fly (faster with Shift) |
+| Right button held + W A S D, Q E, Shift | Fly (press Shift after the right button to go faster) |
 | Wheel, middle drag | Zoom, pan |
 | Click a content tile, then click in the viewport | Place (Esc cancels) |
 | Click, Shift + click | Select, add or remove from selection |
 | Ctrl/Cmd + drag | Box select (with Shift: add) |
 | Alt + click | Select one member of a group |
-| Q / W / E / R, Space | Select / Move / Rotate / Scale, cycle modes |
+| Q / W / E / R | Select / Move / Rotate / Scale |
+| Space | Change the axis of the tool: Y, X, Z, then Y again. Press the tool key again for all axes (Y for Rotate) |
+| Shift + right click, Add button | Add a shape or a light (Firefox keeps Shift + right click for its own menu: use the button) |
 | F, double-click | Frame the selection |
 | Delete or Backspace | Delete |
 | Ctrl/Cmd + D | Duplicate |

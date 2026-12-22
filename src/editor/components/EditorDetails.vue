@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Pane } from 'tweakpane'
 import UiIcon from '../ui/UiIcon.vue'
 import type { Bounds } from '../../three/map.js'
+import { nameOf } from '../../core/content.js'
+import { changeLightType, isLight, LIGHT_TYPES } from '../../core/level.js'
 import type { LevelObject, ObjectType, PropertyDef, PropertyValue } from '../../core/types.js'
 import EditorColorPicker from './EditorColorPicker.vue'
 import EditorSearchSelect from './EditorSearchSelect.vue'
@@ -22,7 +24,7 @@ const DEFAULT_PAINT = '#ffffff'
 
 interface Numbers {
   location: { x: number; y: number; z: number }
-  rotation: number
+  rotation: { x: number; y: number; z: number }
   scale: { x: number; y: number; z: number }
   values: Record<string, number>
 }
@@ -39,10 +41,18 @@ function round(value: number): number {
 const numberDefs = computed(() => (props.type?.properties ?? []).filter((d): d is Extract<PropertyDef, { type: 'number' }> => d.type === 'number'))
 const otherDefs = computed(() => (props.type?.properties ?? []).filter((d) => d.type !== 'number'))
 
+function degrees(radians: number): number {
+  return Number(((radians * 180) / Math.PI).toFixed(2))
+}
+
+function radians(value: number): number {
+  return round((value * Math.PI) / 180)
+}
+
 function numbersOf(object: LevelObject): Numbers {
   return {
     location: { x: object.position[0], y: object.position[1], z: object.position[2] },
-    rotation: Number(((object.rotation[1] * 180) / Math.PI).toFixed(2)),
+    rotation: { x: degrees(object.rotation[0]), y: degrees(object.rotation[1]), z: degrees(object.rotation[2]) },
     scale: { x: object.scale[0], y: object.scale[1], z: object.scale[2] },
     values: Object.fromEntries(numberDefs.value.map((d) => [d.key, Number(object.properties[d.key])])),
   }
@@ -52,7 +62,7 @@ function withNumbers(source: LevelObject, n: Numbers): LevelObject {
   return {
     ...source,
     position: [round(n.location.x), round(n.location.y), round(n.location.z)],
-    rotation: [source.rotation[0], round((n.rotation * Math.PI) / 180), source.rotation[2]],
+    rotation: [radians(n.rotation.x), radians(n.rotation.y), radians(n.rotation.z)],
     scale: [round(n.scale.x), round(n.scale.y), round(n.scale.z)],
     properties: { ...source.properties, ...Object.fromEntries(Object.entries(n.values).map(([key, value]) => [key, round(value)])) },
   }
@@ -84,7 +94,8 @@ function build(): void {
   pane.addBinding(numbers, 'location', b
     ? { label: 'Location', x: { min: b.min[0], max: b.max[0], ...fine }, y: fine, z: { min: b.min[1], max: b.max[1], ...fine } }
     : { label: 'Location', x: fine, y: fine, z: fine })
-  pane.addBinding(numbers, 'rotation', { label: 'Rotation °', min: -180, max: 180, keyScale: 1, pointerScale: 0.5 })
+  const turn = { min: -180, max: 180, keyScale: 1, pointerScale: 0.5 }
+  pane.addBinding(numbers, 'rotation', { label: 'Rotation °', x: turn, y: turn, z: turn })
   const axis = { min: 0.05, keyScale: 0.05, pointerScale: 0.005 }
   pane.addBinding(numbers, 'scale', { label: 'Scale', x: axis, y: axis, z: axis })
   for (const def of numberDefs.value) {
@@ -103,7 +114,9 @@ watch(
   (object) => {
     if (!object || !numbers || !pane) return
     syncing = true
-    Object.assign(numbers, numbersOf(object))
+    const { values, ...transform } = numbersOf(object)
+    Object.assign(numbers, transform)
+    Object.assign(numbers.values, values)
     pane.refresh()
     syncing = false
   },
@@ -127,6 +140,12 @@ function setMaterial(slot: string, color: string | null): void {
   emit('change', Object.keys(materials).length ? { ...rest, materials } : rest)
 }
 
+const lightOptions = LIGHT_TYPES.map((type) => ({ value: type.id, label: type.label }))
+
+function setLightType(typeId: string): void {
+  if (props.prop) emit('change', changeLightType(props.prop, typeId))
+}
+
 function selectOptions(def: Extract<PropertyDef, { type: 'select' }>) {
   return def.options.map((option) => ({ value: option, label: option }))
 }
@@ -135,12 +154,12 @@ function selectOptions(def: Extract<PropertyDef, { type: 'select' }>) {
 <template>
   <section class="le-panel-flat flex min-h-0 flex-col overflow-hidden">
     <header class="flex items-center gap-2 border-b-2 border-ink-600/50 px-3 py-2">
-      <button type="button" class="flex flex-1 items-center gap-2 text-left" :aria-expanded="!collapsed" @click="emit('toggle')">
+      <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left" :aria-expanded="!collapsed" @click="emit('toggle')">
         <UiIcon :name="collapsed ? 'chevron-right' : 'chevron-down'" :size="14" class="text-mist" />
         <span class="le-eyebrow m-0 text-mist">Details</span>
-        <span v-if="prop" class="truncate text-xs font-bold text-fog">{{ prop.id }} · {{ prop.type }}</span>
+        <span v-if="prop" class="truncate text-xs font-bold text-fog" :title="prop.type">{{ prop.id }} · {{ nameOf(prop.type) }}</span>
       </button>
-      <button v-if="prop" type="button" class="le-btn le-btn-sm le-btn-ghost px-2 text-red-400" title="Delete (Del)" @click="emit('remove', prop.id)">
+      <button v-if="prop" type="button" class="le-btn le-btn-sm le-btn-ghost shrink-0 px-2 text-red-400" title="Delete (Del)" @click="emit('remove', prop.id)">
         <UiIcon name="trash" :size="14" /> Delete
       </button>
     </header>
@@ -152,6 +171,10 @@ function selectOptions(def: Extract<PropertyDef, { type: 'select' }>) {
       <template v-else>
         <div ref="containerRef" />
         <div v-if="otherDefs.length" class="flex flex-col gap-1.5 rounded-lg bg-ink-950/50 p-2">
+          <div v-if="isLight(prop.type)" class="grid grid-cols-[5.5rem_1fr] items-center gap-2">
+            <span class="truncate text-xs text-mist">Type</span>
+            <EditorSearchSelect :model-value="prop.type" :options="lightOptions" :searchable="false" @update:model-value="setLightType" />
+          </div>
           <template v-for="def in otherDefs" :key="def.key">
             <div v-if="def.type === 'color'" class="grid grid-cols-[5.5rem_1fr] items-center gap-2">
               <span class="truncate text-xs text-mist">{{ def.label ?? def.key }}</span>

@@ -11,9 +11,34 @@ export const ICONS = {
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   trash: 'M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3',
   box: 'M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8',
-  bolt: 'M13 2 4 14h7l-1 8 9-12h-7z',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   hand: 'M8 13V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4.5a1.5 1.5 0 0 1 3 0V11M14 10.5V6a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7h-.5A6.5 6.5 0 0 1 4 15.5L3 12a1.5 1.5 0 0 1 2.7-1.3L8 14',
+  plus: 'M12 5v14M5 12h14',
+  folder: 'M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.5h8.4A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z',
+  sphere: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12c0 2 4 3.5 9 3.5s9-1.5 9-3.5',
+  cylinder: 'M5 6c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3zM5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6',
+  cone: 'M12 3 5 18c0 1.7 3.1 3 7 3s7-1.3 7-3z',
+  pyramid: 'M12 3 3 17l9 4 9-4zM12 3v18',
+  rectangle: 'M3 7h18v10H3z',
+  circle: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16z',
+  triangle: 'M12 4 3 20h18z',
+  bulb: 'M9 18h6M10 21h4M8.5 15a6 6 0 1 1 7 0v3h-7z',
+  spot: 'M9 3h6l1 5H8zM8 8 3 21M16 8l5 13M12 12v2M12 18v2',
+  sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19',
 } as const
+
+export const TYPE_ICONS: Record<string, keyof typeof ICONS> = {
+  shape_cube: 'box',
+  shape_sphere: 'sphere',
+  shape_cylinder: 'cylinder',
+  shape_cone: 'cone',
+  shape_pyramid: 'pyramid',
+  shape_rectangle: 'rectangle',
+  shape_circle: 'circle',
+  shape_triangle: 'triangle',
+  light_point: 'bulb',
+  light_spot: 'spot',
+  light_sun: 'sun',
+}
 
 export type UiIconName = keyof typeof ICONS

@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { computed, markRaw, toRaw, onMounted, onUnmounted, provide, ref, shallowRef, useHost, watch } from 'vue'
+import { computed, markRaw, onMounted, onUnmounted, provide, ref, shallowRef, useHost, watch } from 'vue'
 import EditorContentBrowser, { type ContentEntry } from './components/EditorContentBrowser.vue'
 import EditorSearchSelect, { type SelectOption } from './components/EditorSearchSelect.vue'
 import EditorDetails from './components/EditorDetails.vue'
 import EditorOutliner from './components/EditorOutliner.vue'
+import EditorQuickAdd from './components/EditorQuickAdd.vue'
 import UiIcon from './ui/UiIcon.vue'
 import type { UiIconName } from './ui/icons'
 import { OVERLAY } from './overlay'
-import { EditorScene, eventTarget, isTypingTarget, type GizmoMode, type SelectHow } from '../three/scene.js'
+import { EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
 import type { Bounds, EditorMap } from '../three/map.js'
 import type { Catalog, Level, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
 import type { StorageAdapter } from '../core/storage.js'
-import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
+import { contentTypes, isWithin, moveContent, moveObjectTypes, nameOf, removeContent, setFolderColor, type ContentAdapter, type ContentListing } from '../core/content.js'
+import { addObject, duplicateObjects, emptyLevel, findType, groupObjects, isLight, LIGHT_TYPES, MAX_LIGHTS, parseLevel, SHAPE_TYPES, ungroupObjects, validateCatalog, validateLevel } from '../core/level.js'
 
 export interface EditorApi {
   getLevel(): Level
@@ -22,6 +24,7 @@ const props = defineProps<{
   catalog?: Catalog | null
   map?: EditorMap | null
   storage?: StorageAdapter | null
+  content?: ContentAdapter | null
 }>()
 
 const host = useHost() as (HTMLElement & { attach?(api: EditorApi): void }) | null
@@ -60,6 +63,14 @@ const selectedId = computed<string | null>({
   set: (id) => (selectedIds.value = id ? [id] : []),
 })
 const gizmoMode = ref<GizmoMode>('translate')
+const gizmoAxis = ref<GizmoAxis | null>(null)
+const NEXT_AXIS: Record<GizmoAxis, GizmoAxis> = { y: 'x', x: 'z', z: 'y' }
+const quickAdd = ref<{ x: number; y: number; point: Vec3 | null } | null>(null)
+const listing = shallowRef<ContentListing | null>(null)
+const knownTypes = new Map<string, ObjectType>()
+let sourceCatalog: Catalog | null = null
+let changingContent = false
+let stopWatchingContent: (() => void) | undefined
 const translationSnap = ref(0.1)
 const rotationSnap = ref(10)
 const scaleSnap = ref(0.5)
@@ -126,7 +137,7 @@ let commitTimer: ReturnType<typeof setTimeout> | null = null
 watch([editor, () => level.value.objects], ([scene, objects]) => scene?.syncObjects(objects), { deep: true })
 watch([editor, selectedIds], ([scene, ids]) => scene?.select(ids))
 watch([editor, hiddenIds], ([scene, ids]) => scene?.setHidden(ids))
-watch([editor, gizmoMode], ([scene, mode]) => scene?.setGizmoMode(mode))
+watch([editor, gizmoMode, gizmoAxis], ([scene, mode, axis]) => scene?.setGizmoMode(mode, axis))
 watch([editor, translationSnap, rotationSnap, scaleSnap], ([scene, t, r, s]) => scene?.setSnaps(t, r, s))
 
 const selectedProp = computed(() => level.value.objects.find((p) => p.id === selectedId.value) ?? null)
@@ -137,14 +148,13 @@ function labelOf(object: LevelObject): string {
 }
 
 function typeOf(object: LevelObject): string {
-  return active.value ? findType(active.value, object.type).category : ''
+  return active.value ? nameOf(findType(active.value, object.type).category) : ''
 }
 
 const entries = computed<ContentEntry[]>(() =>
-  (active.value ? [...active.value.types, ...LIGHT_TYPES] : []).map((type) => ({
+  (active.value ? [...(listing.value ? contentTypes(listing.value) : []), ...sourceCatalog!.types, ...SHAPE_TYPES, ...LIGHT_TYPES] : []).map((type) => ({
     id: type.id,
-    folder: type.category,
-    group: type.group ?? type.category,
+    folder: type.group && type.group !== type.category ? `${type.category}/${type.group}` : type.category,
     label: type.label,
     preview: type.thumbnail ?? null,
   })),
@@ -353,19 +363,93 @@ function ungroupSelected(): void {
   status.value = { kind: 'ok', text: `Ungrouped ${grouped.length} props.` }
 }
 
-function lightCount(): number {
-  return level.value.objects.filter((p) => isLight(p.type)).length
+const lightCount = computed(() => level.value.objects.filter((p) => isLight(p.type)).length)
+
+function refuseLight(typeId: string): boolean {
+  if (!isLight(typeId) || lightCount.value < MAX_LIGHTS) return false
+  status.value = { kind: 'error', text: `A level holds at most ${MAX_LIGHTS} lights.` }
+  return true
+}
+
+function usedIn(folder: string): number {
+  return level.value.objects.filter((p) => isWithin(p.type, folder)).length
+}
+
+async function refreshContent(beforeCheck?: () => void): Promise<void> {
+  const next = await props.content!.list()
+  listing.value = next
+  const types = contentTypes(next)
+  for (const type of types) knownTypes.set(type.id, type)
+  active.value = markRaw({ types: [...sourceCatalog!.types, ...knownTypes.values()] })
+  if (editor.value) editor.value.catalog = active.value
+  beforeCheck?.()
+  const onDisk = new Set(next.models)
+  const missing = [...new Set(level.value.objects.map((p) => p.type))].filter((type) => isWithin(type, next.root) && !onDisk.has(type))
+  sceneError.value = missing.length ? `Missing from the content folder, this level will not open again without them: ${missing.join(', ')}` : null
+}
+
+async function changeContent(change: (content: ContentAdapter) => Promise<void>, afterwards?: () => void): Promise<void> {
+  if (!props.content || changingContent) return
+  changingContent = true
+  editor.value?.cancelPlacing()
+  commitHistory()
+  status.value = null
+  try {
+    await change(props.content)
+    await refreshContent(afterwards)
+  } catch (error) {
+    fail(error)
+  } finally {
+    changingContent = false
+  }
+}
+
+function rewriteHistory(rewrite: (objects: LevelObject[]) => LevelObject[]): void {
+  history.value = history.value.map((saved) => JSON.stringify(rewrite(JSON.parse(saved) as LevelObject[])))
+}
+
+function createFolder(path: string): void {
+  void changeContent((content) => content.createFolder(path))
+}
+
+function moveInContent(from: string, to: string): void {
+  const used = usedIn(from)
+  void changeContent(
+    (content) => content.move(from, to),
+    () => {
+      rewriteHistory((objects) => moveObjectTypes(objects, from, to))
+      level.value = moveContent(level.value, from, to)
+      if (used) status.value = { kind: 'ok', text: `Moved to ${to}. Save the level to keep its objects linked: ${used}.` }
+    },
+  )
+}
+
+function removeFolder(path: string): void {
+  const used = usedIn(path)
+  void changeContent(
+    (content) => content.removeFolder(path),
+    () => {
+      rewriteHistory((objects) => objects.filter((o) => !isWithin(o.type, path)))
+      level.value = removeContent(level.value, path)
+      selectedIds.value = selectedIds.value.filter((id) => level.value.objects.some((p) => p.id === id))
+      status.value = { kind: 'ok', text: `Deleted ${nameOf(path)}.${used ? ` Objects removed from the level: ${used}. Save it.` : ''}` }
+    },
+  )
+}
+
+function colorFolder(path: string, hex: string | null): void {
+  level.value = setFolderColor(level.value, path, hex)
 }
 
 function duplicateSelected(): void {
   if (!selectedIds.value.length) return
   const lights = level.value.objects.filter((p) => selectedIds.value.includes(p.id) && isLight(p.type)).length
-  if (lights && lightCount() + lights > MAX_LIGHTS) {
+  if (lights && lightCount.value + lights > MAX_LIGHTS) {
     status.value = { kind: 'error', text: `A level holds at most ${MAX_LIGHTS} lights.` }
     return
   }
   const step = Math.max(translationSnap.value, 0.5)
-  const result = duplicateObjects(toRaw(level.value), selectedIds.value, [step, 0, 0])
+  const result = duplicateObjects(level.value, selectedIds.value, [step, 0, 0])
   level.value = result.level
   selectedIds.value = result.ids
 }
@@ -404,35 +488,52 @@ function onKeyDown(event: KeyboardEvent): void {
   if (event.code === 'Space') {
     if (eventTarget(event)?.closest?.('button, a, [role=option]')) return
     event.preventDefault()
-    const cycle: GizmoMode[] = ['translate', 'rotate', 'scale']
-    gizmoMode.value = cycle[(cycle.indexOf(gizmoMode.value) + 1) % cycle.length]!
+    nextAxis()
     return
   }
   const mode = GIZMO_MODES.find((m) => m.key === event.code)
-  if (mode) gizmoMode.value = mode.mode
+  if (mode) chooseTool(mode.mode)
 }
 
-function pick(entry: ContentEntry): void {
+function chooseTool(mode: GizmoMode): void {
+  gizmoMode.value = mode
+  gizmoAxis.value = mode === 'rotate' ? 'y' : null
+}
+
+function nextAxis(): void {
+  if (gizmoMode.value !== 'select') gizmoAxis.value = gizmoAxis.value ? NEXT_AXIS[gizmoAxis.value] : 'y'
+}
+
+function toggleQuickAdd(event: MouseEvent): void {
+  const button = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  quickAdd.value = quickAdd.value ? null : { x: button.left, y: button.bottom + 6, point: null }
+}
+
+function pickQuickAdd(typeId: string): void {
+  const point = quickAdd.value?.point ?? null
+  quickAdd.value = null
+  if (point === null) pick(typeId)
+  else if (!refuseLight(typeId)) selectedIds.value = [placeType(typeId, point)]
+}
+
+function placeType(typeId: string, [x, y, z]: Vec3): string {
+  const result = addObject(level.value, active.value!, typeId, [x, isLight(typeId) ? y + LIGHT_HEIGHT : y, z])
+  level.value = result.level
+  return result.id
+}
+
+function pick(typeId: string): void {
   const scene = editor.value
-  const catalog = active.value
-  if (!scene || !catalog) return
-  const type: ObjectType = findType(catalog, entry.id)
-  if (isLight(type.id) && lightCount() >= MAX_LIGHTS) {
-    status.value = { kind: 'error', text: `A level holds at most ${MAX_LIGHTS} lights.` }
-    return
-  }
-  if (armedId.value === entry.id) {
-    scene.cancelPlacing()
-    armedId.value = null
-    return
-  }
-  armedId.value = entry.id
+  if (!scene || refuseLight(typeId)) return
+  const wasArmed = armedId.value === typeId
+  scene.cancelPlacing()
+  if (wasArmed) return
+  armedId.value = typeId
   scene.beginPlacing({
-    modelUrl: type.model || null,
-    place: (position: Vec3) => {
+    typeId,
+    place: (position) => {
       armedId.value = null
-      const at: Vec3 = isLight(type.id) ? [position[0], position[1] + LIGHT_HEIGHT, position[2]] : position
-      level.value = addObject(level.value, catalog, type.id, at).level
+      placeType(typeId, position)
     },
     cancel: () => {
       armedId.value = null
@@ -458,6 +559,7 @@ async function start(catalog: Catalog, map: EditorMap): Promise<void> {
     emitEvent('editor-error', { message: loadError.value })
     return
   }
+  sourceCatalog = catalog
   active.value = markRaw(catalog)
   const scene = new EditorScene(viewportRef.value!, catalog)
   scene.onSelect = pickProp
@@ -469,8 +571,19 @@ async function start(catalog: Catalog, map: EditorMap): Promise<void> {
   }
   scene.onWalkEnd = () => (walking.value = false)
   scene.onMaterials = (id, slots) => (materialSlotsById.value = { ...materialSlotsById.value, [id]: slots })
+  scene.onQuickAdd = (at, point) => (quickAdd.value = { ...at, point })
   editor.value = markRaw(scene)
   await showMap(map)
+  if (props.content) {
+    try {
+      await refreshContent()
+    } catch (error) {
+      fail(error)
+    }
+    stopWatchingContent = props.content.watch?.(() => {
+      if (!changingContent) void refreshContent().catch(fail)
+    })
+  }
   if (props.storage && props.storage.autoLoad !== false) await loadFromStorage(props.storage)
 }
 
@@ -484,7 +597,7 @@ watch(
 watch(
   () => props.catalog,
   (catalog) => {
-    if (active.value && catalog !== active.value) fail(new Error('The catalog cannot change after the editor started: create a new <level-editor>'))
+    if (active.value && catalog !== sourceCatalog) fail(new Error('The catalog cannot change after the editor started: create a new <level-editor>'))
   },
 )
 
@@ -512,6 +625,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (commitTimer) clearTimeout(commitTimer)
   window.removeEventListener('keydown', onKeyDown)
+  stopWatchingContent?.()
   editor.value?.dispose()
 })
 </script>
@@ -554,10 +668,13 @@ onUnmounted(() => {
             type="button"
             :title="`${m.label} (${m.key.slice(3)})`"
             :class="['le-btn le-btn-sm px-2', gizmoMode === m.mode ? 'le-btn-sun' : 'le-btn-ghost']"
-            @click="gizmoMode = m.mode"
+            @mousedown.prevent
+            @click="chooseTool(m.mode)"
           >
             <UiIcon :name="m.icon" :size="16" />
           </button>
+          <button v-if="gizmoMode !== 'select'" type="button" class="le-btn le-btn-sm le-btn-ghost w-14 px-2" title="Active axis (Space: Y, X, Z)" @mousedown.prevent @click="nextAxis">{{ gizmoAxis?.toUpperCase() ?? 'XYZ' }}</button>
+          <button type="button" class="le-btn le-btn-sm le-btn-ghost px-2" data-menu-toggle title="Add a shape or a light (Shift + right click)" :aria-expanded="quickAdd !== null" :disabled="!active" @click="toggleQuickAdd"><UiIcon name="plus" :size="16" /> Add</button>
           <label class="ml-2 flex items-center gap-1 text-mist" title="Grid snap (m)">
             <UiIcon name="grid" :size="14" />
             <EditorSearchSelect class="w-16" :model-value="String(translationSnap)" :options="snapChoices(TRANSLATION_SNAPS, '')" :searchable="false" @update:model-value="translationSnap = Number($event)" />
@@ -610,11 +727,19 @@ onUnmounted(() => {
       :style="collapsed.browser ? undefined : { height: `${panels.browser}px` }"
       :collapsed="collapsed.browser"
       :entries="entries"
+      :disk-folders="listing?.folders ?? []"
+      :root="listing?.root ?? null"
+      :colors="level.folderColors ?? {}"
+      :used-in="usedIn"
       :armed-id="armedId"
-      :notice="null"
       @toggle="collapsed.browser = !collapsed.browser"
       @pick="pick"
+      @create="createFolder"
+      @move="moveInContent"
+      @remove="removeFolder"
+      @color="colorFolder"
     />
+    <EditorQuickAdd v-if="quickAdd" :key="`${quickAdd.x}:${quickAdd.y}`" :x="quickAdd.x" :y="quickAdd.y" :light-count="lightCount" @pick="pickQuickAdd" @close="quickAdd = null" />
   </div>
   <div ref="overlayRef" />
   </div>

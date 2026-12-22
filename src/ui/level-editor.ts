@@ -3,6 +3,7 @@ import LevelEditorApp from '../editor/LevelEditorApp.ce.vue'
 import type { EditorApi } from '../editor/api.js'
 import { installFonts } from '../editor/fonts.js'
 import type { Catalog, Level } from '../core/types.js'
+import type { ContentAdapter } from '../core/content.js'
 import type { StorageAdapter } from '../core/storage.js'
 import type { EditorMap } from '../three/map.js'
 
@@ -12,6 +13,7 @@ export class LevelEditor extends Base {
   declare catalog: Catalog | null
   declare map: EditorMap | null
   declare storage: StorageAdapter | null
+  declare content: ContentAdapter | null
   private api: EditorApi | null = null
 
   attach(api: EditorApi): void {

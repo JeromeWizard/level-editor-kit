@@ -5,17 +5,20 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js'
 import type { Catalog, LevelObject, Transform, Vec3 } from '../core/types.js'
-import { findType, isLight } from '../core/level.js'
+import { lightColor } from '../core/light-color.js'
+import { findType, isLight, isShape } from '../core/level.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from './map.js'
 import { createPlacementGhost, DEFAULT_GHOST_COLOR } from './placementGhost.js'
+import { createShape, shapeGeometry } from './shapes.js'
 
 export interface PlacementRequest {
-  modelUrl: string | null
+  typeId: string
   place: (position: Vec3) => void
   cancel: () => void
 }
 
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale'
+export type GizmoAxis = 'x' | 'y' | 'z'
 export type SelectHow = 'replace' | 'toggle' | 'member'
 
 interface CameraFocus {
@@ -72,15 +75,18 @@ function lightHelper(color: string): THREE.Mesh {
 
 function createLight(object: LevelObject): THREE.Group {
   const group = new THREE.Group()
-  const color = String(object.properties.color)
+  const color = lightColor(String(object.properties.color), Number(object.properties.warmth))
   const intensity = Number(object.properties.intensity)
   const range = Number(object.properties.range)
   if (object.type === 'light_point') group.add(new THREE.PointLight(color, intensity, range, 2))
   else {
     const pitch = THREE.MathUtils.degToRad(Number(object.properties.pitch))
-    const spot = new THREE.SpotLight(color, intensity, range, THREE.MathUtils.degToRad(Number(object.properties.angle)), 0.35, 2)
-    spot.target.position.set(0, -Math.sin(pitch), -Math.cos(pitch))
-    group.add(spot, spot.target)
+    const aimed = object.type === 'light_sun'
+      ? new THREE.DirectionalLight(color, intensity)
+      : new THREE.SpotLight(color, intensity, range, THREE.MathUtils.degToRad(Number(object.properties.angle)), 0.35, 2)
+    aimed.position.set(0, 0, 0)
+    aimed.target.position.set(0, -Math.sin(pitch), -Math.cos(pitch))
+    group.add(aimed, aimed.target)
   }
   group.add(lightHelper(color))
   return group
@@ -187,6 +193,7 @@ export class EditorScene {
   private marquee: { x: number; y: number; box: HTMLDivElement } | null = null
   private hiddenIds = new Set<string>()
   private gizmoMode: GizmoMode = 'translate'
+  private gizmoAxis: GizmoAxis | null = null
   private gizmoDragging = false
   private pressAt: { x: number; y: number } | null = null
   private focus: CameraFocus | null = null
@@ -202,8 +209,9 @@ export class EditorScene {
   onError: (message: string) => void = () => {}
   onMaterials: (id: string, slots: string[]) => void = () => {}
   onWalkEnd: () => void = () => {}
+  onQuickAdd: (at: { x: number; y: number }, point: Vec3 | null) => void = () => {}
 
-  constructor(container: HTMLElement, private readonly catalog: Catalog) {
+  constructor(container: HTMLElement, public catalog: Catalog) {
     this.container = container
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.05, 200)
     this.renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -331,6 +339,11 @@ export class EditorScene {
 
   private async createObject(object: LevelObject): Promise<THREE.Object3D> {
     if (isLight(object.type)) return createLight(object)
+    if (isShape(object.type)) {
+      const shape = createShape(object.type)
+      if (object.materials) paint(shape, object.materials)
+      return shape
+    }
     const url = findType(this.catalog, object.type).model
     const model = cloneModel(await this.model(url))
     if (object.materials) paint(model, object.materials)
@@ -361,14 +374,16 @@ export class EditorScene {
     this.attachSelection()
   }
 
-  setGizmoMode(mode: GizmoMode): void {
+  setGizmoMode(mode: GizmoMode, axis: GizmoAxis | null): void {
     this.gizmoMode = mode
+    this.gizmoAxis = axis
     if (mode !== 'select') {
       this.gizmo.setMode(mode)
-      this.gizmo.showX = mode !== 'rotate'
-      this.gizmo.showZ = mode !== 'rotate'
-      this.gizmo.showY = true
+      this.gizmo.showX = axis === null || axis === 'x'
+      this.gizmo.showY = axis === null || axis === 'y'
+      this.gizmo.showZ = axis === null || axis === 'z'
     }
+    this.applyRotationSnap()
     this.attachSelection()
   }
 
@@ -377,6 +392,11 @@ export class EditorScene {
     this.gizmo.setTranslationSnap(translation > 0 ? translation : null)
     this.rotationSnap = THREE.MathUtils.degToRad(rotationDegrees)
     this.gizmo.setScaleSnap(scale > 0 ? scale : null)
+    this.applyRotationSnap()
+  }
+
+  private applyRotationSnap(): void {
+    this.gizmo.setRotationSnap(this.gizmoAxis !== 'y' && this.rotationSnap > 0 ? this.rotationSnap : null)
   }
 
   private selectedObjects(): Array<{ id: string; object: THREE.Object3D }> {
@@ -436,7 +456,7 @@ export class EditorScene {
   }
 
   private moveGroup(): void {
-    if (this.gizmoMode === 'rotate') {
+    if (this.gizmoMode === 'rotate' && this.gizmoAxis === 'y') {
       const yaw = new THREE.Euler().setFromQuaternion(this.pivot.quaternion, 'YXZ').y
       this.pivot.rotation.set(0, this.rotationSnap > 0 ? Math.round(yaw / this.rotationSnap) * this.rotationSnap : yaw, 0)
     }
@@ -458,7 +478,7 @@ export class EditorScene {
     const object = this.selectedObjects()[0]?.object
     if (!object) return
     if (this.gizmoMode === 'scale') object.scale.max(new THREE.Vector3(MIN_SCALE, MIN_SCALE, MIN_SCALE))
-    if (this.gizmoMode === 'rotate') {
+    if (this.gizmoMode === 'rotate' && this.gizmoAxis === 'y') {
       const euler = new THREE.Euler().setFromQuaternion(object.quaternion, 'YXZ')
       const yaw = this.rotationSnap > 0 ? Math.round(euler.y / this.rotationSnap) * this.rotationSnap : euler.y
       object.rotation.set(euler.x, yaw, euler.z, 'YXZ')
@@ -496,8 +516,9 @@ export class EditorScene {
   beginPlacing(request: PlacementRequest): void {
     this.placement = request
     this.ghost.resetFeedback()
-    this.ghost.showPlaceholder(DEFAULT_GHOST_COLOR)
-    if (request.modelUrl) void this.ghost.upgradeToModel(request.modelUrl, DEFAULT_GHOST_COLOR, () => this.placement === request)
+    this.ghost.showPlaceholder(DEFAULT_GHOST_COLOR, isShape(request.typeId) ? shapeGeometry(request.typeId).translate(0, -GHOST_LIFT, 0) : undefined)
+    const { model } = findType(this.catalog, request.typeId)
+    if (model) void this.ghost.upgradeToModel(model, DEFAULT_GHOST_COLOR, () => this.placement === request)
     this.ghost.root.visible = false
   }
 
@@ -519,7 +540,7 @@ export class EditorScene {
     return hit ? Number(hit.point.y.toFixed(4)) : null
   }
 
-  private surfacePoint(event: PointerEvent): Vec3 | null {
+  private surfacePoint(event: MouseEvent): Vec3 | null {
     this.setRay(event)
     if (!this.backdrop) return null
     const hit = this.raycaster.intersectObject(this.backdrop, true)[0]
@@ -551,7 +572,7 @@ export class EditorScene {
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (this.walking) return
     if (event.button === 0) this.pressAt = this.gizmo.dragging ? null : { x: event.clientX, y: event.clientY }
-    if (event.button !== 2) return
+    if (event.button !== 2 || event.shiftKey) return
     this.focus = null
     this.flying = true
     this.updateOrbitEnabled()
@@ -790,7 +811,13 @@ export class EditorScene {
     this.endMarquee(null)
   }
 
-  private readonly onContextMenu = (event: Event): void => event.preventDefault()
+  private readonly onContextMenu = (event: MouseEvent): void => {
+    event.preventDefault()
+    if (event.button !== 2 || !event.shiftKey || event.ctrlKey || this.walking || this.flying) return
+    this.cancelPlacing()
+    const point = this.surfacePoint(event)
+    this.onQuickAdd({ x: event.clientX, y: event.clientY }, point && this.insideBounds(point) ? point : null)
+  }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (event.metaKey || event.ctrlKey) return
