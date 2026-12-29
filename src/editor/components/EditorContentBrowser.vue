@@ -34,6 +34,7 @@ const props = defineProps<{
   levels: string[]
   openLevel: string | null
   canEditFiles: boolean
+  canMakeMaterials: boolean
   diskFolders: string[]
   root: string | null
   colors: Record<string, string>
@@ -52,6 +53,7 @@ const emit = defineEmits<{
   toggle: []
   create: [path: string]
   createLevel: [folder: string]
+  createMaterial: [path: string, from: string | null]
   openLevel: [path: string]
   move: [from: string, to: string]
   remove: [path: string]
@@ -60,7 +62,7 @@ const emit = defineEmits<{
   color: [path: string, hex: string | null]
 }>()
 
-type Dialog = { kind: 'create'; parent: string } | { kind: 'rename'; path: string } | { kind: 'remove'; path: string }
+type Dialog = { kind: 'create'; parent: string } | { kind: 'material'; parent: string; from: string | null } | { kind: 'rename'; path: string } | { kind: 'remove'; path: string }
 
 const chosen = ref<string | null>(null)
 const closed = ref<string[]>([])
@@ -142,13 +144,18 @@ const nameError = computed(() => {
   if (problem) return problem
   const open = dialog.value
   if (!open || open.kind === 'remove') return null
-  if (open.kind === 'rename' && isFile(open.path)) {
-    const path = `${folderOf(open.path)}/${name}${extensionOf(open.path)}`.toLowerCase()
-    return [...props.levels, ...props.entries.map((e) => e.id)].some((file) => file.toLowerCase() === path && file !== open.path) ? 'A file already has this name here.' : null
-  }
+  if (open.kind === 'material') return isTaken(`${open.parent}/${name}${MATERIAL_EXTENSION}`) ? 'A file already has this name here.' : null
+  if (open.kind === 'rename' && isFile(open.path)) return isTaken(`${folderOf(open.path)}/${name}${extensionOf(open.path)}`, open.path) ? 'A file already has this name here.' : null
   const path = `${open.kind === 'create' ? open.parent : folderOf(open.path)}/${name}`
   const taken = props.diskFolders.some((f) => f.toLowerCase() === path.toLowerCase() && !(open.kind === 'rename' && f === open.path))
   return taken ? 'A folder already has this name here.' : null
+})
+
+const dialogTitle = computed(() => {
+  const open = dialog.value
+  if (open?.kind === 'create') return `New folder in ${nameOf(open.parent)}`
+  if (open?.kind === 'material') return open.from ? `Duplicate ${labelOf(open.from)}` : `New material in ${nameOf(open.parent)}`
+  return open ? `Rename ${labelOf(open.path)}` : ''
 })
 
 const removal = computed(() => {
@@ -156,6 +163,17 @@ const removal = computed(() => {
   if (open?.kind !== 'remove' || isFile(open.path)) return null
   return { path: open.path, models: props.entries.filter((e) => e.kind === 'model' && isWithin(e.folder, open.path)).length, levels: props.levels.filter((l) => isWithin(l, open.path)).length, used: props.usedIn(open.path), terrain: props.terrainPath !== null && isWithin(props.terrainPath, open.path) }
 })
+
+function isTaken(path: string, except?: string): boolean {
+  return [...props.levels, ...props.entries.map((e) => e.id)].some((file) => file.toLowerCase() === path.toLowerCase() && file !== except)
+}
+
+function copyName(path: string): string {
+  const base = labelOf(path).replace(/-\d+$/, '')
+  let copy = 2
+  while (isTaken(`${folderOf(path)}/${base}-${copy}${extensionOf(path)}`)) copy++
+  return `${base}-${copy}`
+}
 
 function isLevel(path: string): boolean {
   return props.levels.includes(path)
@@ -216,7 +234,7 @@ function createLevel(folder: string): void {
 }
 
 function openDialog(next: Dialog): void {
-  draftName.value = next.kind === 'rename' ? labelOf(next.path) : ''
+  draftName.value = next.kind === 'rename' ? labelOf(next.path) : next.kind === 'material' && next.from ? copyName(next.from) : ''
   dialog.value = next
   menu.value = null
 }
@@ -239,7 +257,10 @@ function confirmDialog(): void {
     else emit('remove', open.path)
   }
   else if (open.kind === 'rename') move(open.path, `${folderOf(open.path)}/${name}${extensionOf(open.path)}`)
-  else {
+  else if (open.kind === 'material') {
+    chosen.value = open.parent
+    emit('createMaterial', `${open.parent}/${name}${MATERIAL_EXTENSION}`, open.from)
+  } else {
     chosen.value = `${open.parent}/${name}`
     closed.value = closed.value.filter((c) => c !== open.parent)
     emit('create', chosen.value)
@@ -400,12 +421,14 @@ function dropOn(folder: string): void {
     <EditorMenu v-if="menu" :key="`${menu.path}:${menu.x}:${menu.y}`" :x="menu.x" :y="menu.y" :label="labelOf(menu.path)" @close="menu = null">
       <template v-if="isFile(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>
+        <button v-if="canMakeMaterials && isMaterial(menu.path)" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'material', parent: folderOf(menu.path), from: menu.path })">Duplicate</button>
         <button v-if="canEditFiles" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
       </template>
       <template v-else>
       <template v-if="isDisk(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'create', parent: menu.path })">New folder</button>
         <button v-if="canEditFiles" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
+        <button v-if="canMakeMaterials" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'material', parent: menu.path, from: null })">New material</button>
         <template v-if="menu.path !== root">
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold text-red-400 hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'remove', path: menu.path })">Delete…</button>
@@ -442,7 +465,7 @@ function dropOn(folder: string): void {
       <p v-if="isLevel(dialog.path)" class="m-0">The level file <strong class="text-fog">public/{{ dialog.path }}</strong> is erased from the disk. Undo cannot bring it back. The models stay.</p>
       <p v-if="openLevel === dialog.path" class="m-0 font-bold text-red-400">This level is open: it stays on screen until you open another one.</p>
     </EditorDialog>
-    <EditorDialog v-else-if="dialog" :title="dialog.kind === 'create' ? `New folder in ${nameOf(dialog.parent)}` : `Rename ${labelOf(dialog.path)}`" :confirm-label="dialog.kind === 'create' ? 'Create' : 'Rename'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">
+    <EditorDialog v-else-if="dialog" :title="dialogTitle" :confirm-label="dialog.kind === 'rename' ? 'Rename' : dialog.kind === 'material' && dialog.from ? 'Duplicate' : 'Create'" :disabled="nameError !== null" @confirm="confirmDialog" @cancel="dialog = null">
       <input v-model="draftName" type="text" autofocus aria-label="Name" class="le-input py-1.5 text-sm" />
       <p v-if="draftName && nameError" class="m-0 text-red-400">{{ nameError }}</p>
       <p v-if="dialog.kind === 'rename' && !isFile(dialog.path)" class="m-0">This renames the real folder. The levels in Content follow.</p>

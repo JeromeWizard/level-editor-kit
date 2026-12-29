@@ -1,13 +1,19 @@
 import * as THREE from 'three'
 import { expect, it } from 'vitest'
 import { readGltf, writeGlb } from '../src/three/glb'
-import { applyLook, readLook, writeLook } from '../src/three/materials'
+import { applyLook, newMaterial, readLook, writeLook } from '../src/three/materials'
 
 const fileOf = (material: object): Uint8Array => writeGlb({ asset: { version: '2.0' }, materials: [material] }, [])
 const materialOf = (bytes: Uint8Array) => readGltf(bytes).json.materials[0]
 
 it('reads the glTF defaults of a bare material', () => {
   expect(readLook(fileOf({ name: 'Wood' }))).toEqual({ color: '#ffffff', roughness: 1, metalness: 1, opacity: 1, glow: '#000000', glowStrength: 1, textured: null })
+})
+
+it('makes a plain white material that is not metal', () => {
+  const file = newMaterial('Wood')
+  expect(materialOf(file).name).toBe('Wood')
+  expect(readLook(file)).toEqual({ color: '#ffffff', roughness: 0.8, metalness: 0, opacity: 1, glow: '#000000', glowStrength: 1, textured: null })
 })
 
 it('writes a look and reads the same one back', () => {

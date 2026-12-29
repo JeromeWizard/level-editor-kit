@@ -28,6 +28,16 @@ npm install level-editor-kit three
 
 `three` is a peer dependency (0.169 or later).
 
+### With a coding agent
+
+`llms.txt` ships in the package: setup, level format and a complete game loader, written for agents such as Claude Code.
+Paste this in your project:
+
+```text
+Install level-editor-kit and three, read node_modules/level-editor-kit/llms.txt, then add the level editor to this
+project and load its levels in the game.
+```
+
 ## Quick start
 
 ```html
@@ -198,7 +208,9 @@ its textures. Every object of the new level that uses a material points to its f
   **Of the model** there goes back to the material inside the model. Undo works for these.
 - A model placed from `Meshes/` uses the file in the `Materials/` folder beside it that has the name of its slot. If you
   rename that file, the levels follow, but models you place later use the material inside the model.
-- Right click renames or deletes a material. Objects that used a deleted one go back to the material of their model.
+- Right click on a folder, then **New material**, for a plain white one without texture. Right click on a material, then
+  **Duplicate**, for an independent copy with the same textures. Both open the new material.
+- Right click also renames or deletes a material. Objects that used a deleted one go back to the material of their model.
 
 A slot in `materials` then holds a path instead of a colour. Show the same materials in your game; this entry does not
 load the editor:
@@ -213,7 +225,7 @@ if (level.terrain?.materials) await materials.apply(terrain, level.terrain.mater
 ```
 
 `apply` handles colours too. A custom `ContentAdapter` supports material files with `materials` and `textures` in its
-listing and `saveMaterial(path, file)`.
+listing and `saveMaterial(path, file)`, plus `addFile(path, file)`, which must refuse an existing file, to create and duplicate them.
 
 ## Load a map
 

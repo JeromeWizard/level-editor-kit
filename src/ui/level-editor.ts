@@ -7,7 +7,7 @@ import type { ContentAdapter } from '../core/content.js'
 import type { StorageAdapter } from '../core/storage.js'
 import type { EditorMap } from '../three/map.js'
 
-const Base = defineCustomElement(LevelEditorApp)
+const Base: new () => HTMLElement = defineCustomElement(LevelEditorApp)
 
 export class LevelEditor extends Base {
   declare catalog: Catalog | null

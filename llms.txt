@@ -1,0 +1,337 @@
+# level-editor-kit: guide for coding agents
+
+> A level editor for three.js games, shipped as the Web Component `<level-editor>`. The user builds levels in the
+> browser; each level is a JSON file; your game reads that file with plain three.js. This guide is enough to install it,
+> open it and show a level in a game. README.md, beside this file, has every option.
+
+## Know this first
+
+- There are two separate parts. The **editor page** is a development tool. The **game** never imports the editor: it
+  reads a `.level.json` file and builds the scene. You write the game part; a complete loader is given below.
+- Creating, saving, renaming and deleting files works only on the **Vite dev server** with the plugin
+  `level-editor-kit/vite`. In a production build the files are static and read only.
+- These file actions change real files in `public/level-editor/`. Commit that folder: it holds the user's levels, models
+  and materials. Never delete or regenerate it, and do not add it to `.gitignore`.
+- `three` (0.169 or later) is a peer dependency and must be installed once in the project. "Multiple instances of
+  Three.js" in the console means two copies: add `resolve: { dedupe: ['three'] }` to the Vite config.
+- The package is ES modules only, runs in the browser only, and accepts one editor per page.
+
+## Install
+
+```bash
+npm install level-editor-kit three
+npm install -D vite
+```
+
+With TypeScript, also `npm install -D @types/three`, and `"moduleResolution": "bundler"` in `tsconfig.json`.
+
+## Add the editor to a Vite project
+
+Three files. Keep the plugins the project already has.
+
+```ts
+// vite.config.ts
+import { defineConfig } from 'vite'
+import levelEditor from 'level-editor-kit/vite'
+
+export default defineConfig({ plugins: [levelEditor()] })
+```
+
+```html
+<!-- editor.html -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Level editor</title>
+    <style>
+      body { margin: 0; }
+      level-editor { display: block; height: 100vh; }
+    </style>
+  </head>
+  <body>
+    <level-editor></level-editor>
+    <script type="module" src="/src/editor.ts"></script>
+  </body>
+</html>
+```
+
+```ts
+// src/editor.ts
+import { projectContent } from 'level-editor-kit'
+import { catalog } from './catalog'
+
+const editor = document.querySelector('level-editor')!
+editor.content = projectContent()
+editor.catalog = catalog
+```
+
+```ts
+// src/catalog.ts
+import type { Catalog } from 'level-editor-kit/core'
+
+export const catalog: Catalog = { types: [] }
+```
+
+Start the dev server and open `/editor.html`. The plugin creates `public/level-editor/` and the editor creates
+`Default.level.json` in it. `vite build` leaves `editor.html` out, since only `index.html` is an entry by default.
+
+Rules:
+
+- Set `content` and `catalog` as **JavaScript properties**, not HTML attributes. The editor starts when `catalog` is set
+  and reads both once: set `content` first.
+- `catalog` is required, even empty.
+- Give the element a height, or it is invisible.
+- `levelEditor({ folder: 'my-levels' })` uses another folder of `public/`.
+
+### In a framework
+
+- **React**: render `<level-editor ref={ref} />` and set the properties in an effect: `ref.current.content = …`, then
+  `ref.current.catalog = …`. For TypeScript, declare `level-editor` in `JSX.IntrinsicElements`.
+- **Vue**: set `template.compilerOptions.isCustomElement: (tag) => tag === 'level-editor'` in `@vitejs/plugin-vue`, then
+  set the properties in `onMounted`.
+- **Server rendering** (Nuxt, SvelteKit…): import `level-editor-kit` in client code only, for example with
+  `await import('level-editor-kit')` after mount.
+- **Without Vite** (Next.js, webpack…): there is no file plugin. Leave `content` unset and give a storage adapter:
+  `editor.storage = localStorageAdapter('my-level')`, `fileAdapter('level.json')`, or your own `{ load, save }`. Or write a
+  `ContentAdapter` (type exported by `level-editor-kit/core`) backed by your server.
+
+## Object types
+
+Models dropped in `public/level-editor/` appear by themselves: no code. Their type id is their path, for example
+`level-editor/Props/crate.glb`.
+
+Declare a type in the catalog only when the game needs **data** on it, such as a chest with a loot table:
+
+```ts
+{
+  id: 'chest',                 // unique; not starting with shape_ or light_ names listed below
+  label: 'Chest',
+  category: 'Props',           // folder in the content browser
+  model: '/models/chest.glb',
+  properties: [
+    { key: 'loot', type: 'select', default: 'common', options: ['common', 'rare'] },
+    { key: 'locked', type: 'boolean', default: false },
+    { key: 'coins', type: 'number', default: 10, min: 0, max: 500, step: 5 },
+  ],
+}
+```
+
+Property types: `number`, `text`, `boolean`, `color` (`#rrggbb`), `select`. The editor stores the values in
+`object.properties`; giving them an effect is the work of the game. Removing a type or a property that a level uses makes
+that level fail validation: update the level files in the same change.
+
+## The level file
+
+```ts
+interface Level {
+  version: 1
+  name?: string
+  terrain?: null                                   // absent: the default map of the editor page; null: none
+    | { kind: 'gltf'; path: string; materials?: Record<string, string>; bounds?: { min: [number, number]; max: [number, number] } }
+    | { kind: 'heightmap'; path: string; size: [number, number]; height: number }
+  environment?: { time: number; direction: number; sun: number; clouds: number; fog: number; ambient: number }
+  folderColors?: Record<string, string>            // editor only
+  objects: Array<{
+    id: string                                     // unique in the level, stable: use it to find an object
+    type: string                                   // catalog id, content path, shape_* or light_*
+    position: [number, number, number]             // metres, Y up
+    rotation: [number, number, number]             // radians, Euler order YXZ
+    scale: [number, number, number]
+    properties: Record<string, number | string | boolean>
+    materials?: Record<string, string>             // material name in the model → "#rrggbb" or a .material.glb path
+    group?: string                                 // editor grouping
+  }>
+}
+```
+
+- Paths are relative to the public directory. Turn them into URLs with `contentUrl(base, path)`, which also encodes spaces.
+- Built-in types: `shape_cube`, `shape_sphere`, `shape_cylinder`, `shape_cone`, `shape_pyramid`, `shape_rectangle`,
+  `shape_circle`, `shape_triangle`, `light_point`, `light_spot`, `light_sun`. They have no model file: the game builds them.
+- You may write or edit a level file by hand. Check it with `validateLevel(json, catalog)`, which returns a list of errors.
+
+## Show a level in the game
+
+This loader covers everything the editor saves: content models, catalog models, shapes, lights, terrain, materials and
+sky. It does not import the editor, except for a heightmap terrain. Copy it, then remove what the game does not use.
+
+```ts
+// src/loadLevel.ts
+import * as THREE from 'three'
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { contentTypes, contentUrl, lightColor, parseLevel, type Catalog, type Level, type LevelObject } from 'level-editor-kit/core'
+import { createEnvironment } from 'level-editor-kit/environment'
+import { SharedMaterials } from 'level-editor-kit/materials'
+
+const CONTENT_FOLDER = 'level-editor/'
+const base = import.meta.env.BASE_URL
+const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/')
+const gltf = new GLTFLoader().setDRACOLoader(draco)
+
+const standing = (geometry: THREE.BufferGeometry) => geometry.translate(0, 0.5, 0)
+const lying = (geometry: THREE.BufferGeometry) => geometry.rotateX(-Math.PI / 2).translate(0, 0.01, 0)
+const SHAPES: Record<string, () => THREE.BufferGeometry> = {
+  shape_cube: () => standing(new THREE.BoxGeometry(1, 1, 1)),
+  shape_sphere: () => standing(new THREE.SphereGeometry(0.5, 32, 16)),
+  shape_cylinder: () => standing(new THREE.CylinderGeometry(0.5, 0.5, 1, 32)),
+  shape_cone: () => standing(new THREE.ConeGeometry(0.5, 1, 32)),
+  shape_pyramid: () => {
+    const faceted = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4).toNonIndexed().rotateY(Math.PI / 4)
+    faceted.computeVertexNormals()
+    return standing(faceted)
+  },
+  shape_rectangle: () => lying(new THREE.PlaneGeometry(2, 1)),
+  shape_circle: () => lying(new THREE.CircleGeometry(0.5, 48)),
+  shape_triangle: () => lying(new THREE.CircleGeometry(0.5, 3, Math.PI / 2)),
+}
+
+function createLight({ type, properties }: LevelObject): THREE.Object3D {
+  const color = lightColor(String(properties.color), Number(properties.warmth))
+  const intensity = Number(properties.intensity)
+  const range = Number(properties.range)
+  if (type === 'light_point') return new THREE.PointLight(color, intensity, range)
+  const light = type === 'light_sun' ? new THREE.DirectionalLight(color, intensity) : new THREE.SpotLight(color, intensity, range, THREE.MathUtils.degToRad(Number(properties.angle)), 0.35)
+  const pitch = THREE.MathUtils.degToRad(Number(properties.pitch))
+  light.position.set(0, 0, 0)
+  light.target.position.set(0, -Math.sin(pitch), -Math.cos(pitch))
+  return new THREE.Group().add(light, light.target)
+}
+
+async function loadTerrain(level: Level): Promise<THREE.Object3D | null> {
+  const { terrain } = level
+  if (!terrain) return null
+  const url = contentUrl(base, terrain.path)
+  if (terrain.kind === 'gltf') return (await gltf.loadAsync(url)).scene
+  const { loadMapObject } = await import('level-editor-kit')
+  return loadMapObject({ kind: 'heightmap', url, size: terrain.size, height: terrain.height })
+}
+
+export async function loadLevel(path: string, scene: THREE.Scene, renderer: THREE.WebGLRenderer, catalog: Catalog) {
+  const response = await fetch(contentUrl(base, path))
+  if (!response.ok) throw new Error(`${path}: the server answered ${response.status}`)
+  const json = (await response.json()) as Level
+  const models = [...new Set(json.objects.map((object) => object.type))].filter((type) => type.startsWith(CONTENT_FOLDER))
+  const types = [...catalog.types, ...contentTypes({ base, models })]
+  const level = parseLevel(json, { types })
+
+  const materials = new SharedMaterials((file) => contentUrl(base, file))
+  const loaded = new Map<string, Promise<THREE.Object3D>>()
+  const modelOf = async (url: string): Promise<THREE.Object3D> => {
+    if (!loaded.has(url)) loaded.set(url, gltf.loadAsync(url).then((file) => file.scene))
+    return (await loaded.get(url)!).clone()
+  }
+  const build = async (object: LevelObject): Promise<THREE.Object3D> => {
+    if (object.type.startsWith('light_')) return createLight(object)
+    const shape = SHAPES[object.type]
+    if (shape) return new THREE.Mesh(shape(), new THREE.MeshStandardMaterial({ name: 'Surface', color: '#c8ccd4', roughness: 0.8, side: THREE.DoubleSide }))
+    return modelOf(types.find((type) => type.id === object.type)!.model)
+  }
+
+  const root = new THREE.Group()
+  const objects = new Map<string, THREE.Object3D>()
+  await Promise.all(
+    level.objects.map(async (object) => {
+      const model = await build(object)
+      if (object.materials) await materials.apply(model, object.materials)
+      const holder = new THREE.Group().add(model)
+      holder.name = object.id
+      holder.userData = { type: object.type, ...object.properties }
+      holder.position.fromArray(object.position)
+      holder.rotation.set(...object.rotation, 'YXZ')
+      holder.scale.fromArray(object.scale)
+      objects.set(object.id, holder)
+      root.add(holder)
+    }),
+  )
+  const terrain = await loadTerrain(level)
+  if (terrain) {
+    if (level.terrain?.kind === 'gltf' && level.terrain.materials) await materials.apply(terrain, level.terrain.materials)
+    root.add(terrain)
+  }
+  scene.add(root)
+  const environment = level.environment ? createEnvironment(scene, renderer, level.environment) : null
+  return { level, root, objects, terrain, environment }
+}
+```
+
+```ts
+// src/main.ts
+import * as THREE from 'three'
+import { catalog } from './catalog'
+import { loadLevel } from './loadLevel'
+
+const renderer = new THREE.WebGLRenderer({ antialias: true })
+renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.setSize(innerWidth, innerHeight)
+document.body.append(renderer.domElement)
+
+const scene = new THREE.Scene()
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000)
+
+const { level, root, environment } = await loadLevel('level-editor/Default.level.json', scene, renderer, catalog)
+if (!environment && !level.objects.some((object) => object.type.startsWith('light_'))) {
+  scene.background = new THREE.Color('#c3d8e8')
+  scene.add(new THREE.HemisphereLight('#ffffff', '#8a8f99', 1.5), new THREE.DirectionalLight('#fff0d6', 2))
+}
+
+const box = new THREE.Box3().setFromObject(root)
+const center = box.getCenter(new THREE.Vector3())
+const distance = Math.max(10, box.getSize(new THREE.Vector3()).length() * 0.7)
+camera.position.set(1, 0.7, 1).setLength(distance).add(center)
+camera.lookAt(center)
+
+let last = performance.now()
+renderer.setAnimationLoop((now) => {
+  environment?.update(camera, (now - last) / 1000)
+  last = now
+  renderer.render(scene, camera)
+})
+```
+
+`main.ts` frames the whole level: put the camera of your game there. What the loader leaves to you:
+
+- **Lights and floor of the editor**: a level without environment or lights is lit by the editor on screen only, and the
+  grey floor is not saved. The game adds its own, as `main.ts` does for light.
+- **Skinned characters**: `clone()` breaks skeletons. Use `clone` from `three/addons/utils/SkeletonUtils.js` for them.
+- **Shadows, collisions, disposal** and the use of `object.properties`.
+- **Draco files** come from a Google server here. To serve them yourself, copy `three/examples/jsm/libs/draco/gltf/` to
+  `public/draco/` and call `setDecoderPath('/draco/')`.
+
+## Entries of the package
+
+| Import | Loads the editor | Main exports |
+|---|---|---|
+| `level-editor-kit` | yes | registers `<level-editor>`; `projectContent`, `localStorageAdapter`, `fileAdapter`, `loadMapObject`, and all of `core` |
+| `level-editor-kit/core` | no, nor three.js | `parseLevel`, `validateLevel`, `emptyLevel`, `addObject`, `contentUrl`, `contentTypes`, `lightColor`, all types |
+| `level-editor-kit/environment` | no | `createEnvironment(scene, renderer, settings)` |
+| `level-editor-kit/materials` | no | `SharedMaterials`, `loadMaterial`, `newMaterial`, `readLook`, `writeLook` |
+| `level-editor-kit/vite` | no, Node only | `levelEditor({ folder })` |
+
+Element: `getLevel()`, `loadLevel(json)`; events `level-change`, `level-save` (`event.detail.level`) and `editor-error`
+(`event.detail.message`).
+
+## Materials
+
+- `*.material.glb` is a glTF file that holds one material and its textures, no mesh. Importing a map creates them.
+- The user creates one with right click on a folder, **New material**, copies one with right click, **Duplicate**, edits
+  it by clicking it, and drags it onto an object. A new material has no texture; a duplicate keeps those of its source.
+- To make one in code: `writeLook(newMaterial('Paint'), { ...readLook(newMaterial('Paint')), color: '#b3261e' })` returns
+  the bytes of the file.
+
+## When something is wrong
+
+| Symptom | Cause |
+|---|---|
+| "The content folder needs the Vite dev server…" | The plugin is missing from the Vite config, or the page is a production build or a preview |
+| The editor does not show | No height on the element, or `catalog` not set as a property |
+| "Set the catalog before loading a level" | `loadLevel` was called before `catalog` was set |
+| A level does not open, "unknown type" | A model was deleted or renamed outside the editor, or a catalog type was removed |
+| The game shows a black scene | No environment and no light in the level: add lights in the game |
+| "Multiple instances of Three.js" | Two copies of `three`: dedupe it |
+
+## Check your work
+
+1. `npx tsc --noEmit`, then the build of the project.
+2. Start the dev server and open `/editor.html`: the Content panel shows `level-editor` and the console has no error.
+3. Add a cube from the **Add** menu, press **Save**, then open the game page: the cube is there.

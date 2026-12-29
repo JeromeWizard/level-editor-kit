@@ -37,6 +37,10 @@ function materialIn(json: Json): Json {
   return material
 }
 
+export function newMaterial(name: string): Uint8Array<ArrayBuffer> {
+  return writeGlb({ asset: { version: '2.0' }, materials: [{ name, pbrMetallicRoughness: { roughnessFactor: 0.8, metallicFactor: 0 } }] }, [])
+}
+
 export function readLook(bytes: Uint8Array): MaterialLook {
   return lookOf(materialIn(readGltf(bytes).json))
 }

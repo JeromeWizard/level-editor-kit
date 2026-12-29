@@ -18,7 +18,7 @@ import { typedLetter } from './shortcut'
 import { disposeTree, EditorScene, eventTarget, isTypingTarget, type GizmoAxis, type GizmoMode, type SelectHow } from '../three/scene.js'
 import { loadGltf } from '../three/gltf.js'
 import { boundsOf, loadMapObject, type Bounds, type EditorMap } from '../three/map.js'
-import { readLook, writeLook, type MaterialLook } from '../three/materials.js'
+import { newMaterial, readLook, writeLook, type MaterialLook } from '../three/materials.js'
 import { freeName, splitMap, type SplitMap } from '../three/splitMap.js'
 import type { Catalog, Level, LevelEnvironment, LevelObject, ObjectType, Transform, Vec3 } from '../core/types.js'
 import { ENVIRONMENT_PRESETS, setEnvironment, turnSun } from '../core/environment.js'
@@ -293,6 +293,7 @@ watch(level, () => emitEvent('level-change', { level: getLevel() }), { deep: tru
 const dirty = computed(() => JSON.stringify(level.value) !== savedSnapshot.value)
 
 const hasLevelFiles = computed(() => listing.value !== null && !!props.content?.readLevel && !!props.content.createLevel && !!props.content.saveLevel && !!props.content.removeFile)
+const canMakeMaterials = computed(() => listing.value !== null && !!props.content?.addFile && !!props.content.saveMaterial)
 const hasUnsavedWork = computed(() => dirty.value || (levelPath.value === null && (level.value.objects.length > 0 || !!level.value.terrain)))
 
 watch(levelPath, (path) => {
@@ -506,12 +507,23 @@ function materialUses(path: string): number {
   return level.value.objects.filter((p) => Object.values(p.materials ?? {}).includes(path)).length
 }
 
+async function readMaterial(path: string): Promise<Uint8Array<ArrayBuffer>> {
+  const response = await fetch(fileUrl(path))
+  if (!response.ok) throw new Error(`${materialName(path)} could not be read: the server answered ${response.status}`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+async function createMaterial(path: string, from: string | null): Promise<void> {
+  const isCreated = await changeContent(async (content) => content.addFile!(path, new Blob([from === null ? newMaterial(materialName(path)) : await readMaterial(from)])))
+  if (!isCreated) return
+  await openMaterial(path)
+  if (openedMaterial.value?.path === path) status.value = { kind: 'ok', text: `${materialName(path)} created. Drag it onto an object to use it.` }
+}
+
 async function openMaterial(path: string): Promise<void> {
   await flushMaterial()
   try {
-    const response = await fetch(fileUrl(path))
-    if (!response.ok) throw new Error(`the server answered ${response.status}`)
-    const bytes = new Uint8Array(await response.arrayBuffer())
+    const bytes = await readMaterial(path)
     const look = readLook(bytes)
     openedMaterial.value = { path, bytes, look, original: look }
   } catch (error) {
@@ -1235,6 +1247,7 @@ onUnmounted(() => {
       :levels="listing?.levels ?? []"
       :open-level="levelPath"
       :can-edit-files="hasLevelFiles"
+      :can-make-materials="canMakeMaterials"
       :disk-folders="listing?.folders ?? []"
       :root="listing?.root ?? null"
       :colors="level.folderColors ?? {}"
@@ -1249,6 +1262,7 @@ onUnmounted(() => {
       @resize-tiles="resizeTiles"
       @create="createFolder"
       @create-level="naming = { folder: $event, isEmpty: true }"
+      @create-material="createMaterial"
       @open-level="levelToOpen = $event"
       @move="moveInContent"
       @remove="removeAssets($event, false)"
