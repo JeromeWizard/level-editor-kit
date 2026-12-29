@@ -14,6 +14,7 @@ export class LevelEditor extends Base {
   declare map: EditorMap | null
   declare storage: StorageAdapter | null
   declare content: ContentAdapter | null
+  declare fixedLevel: string | null
   private api: EditorApi | null = null
 
   attach(api: EditorApi): void {

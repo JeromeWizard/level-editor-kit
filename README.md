@@ -302,6 +302,21 @@ A custom `ContentAdapter` supports this with `levels` in its listing, `readLevel
 which must refuse an existing file, `saveLevel(path, level)` and `removeFile(path)`, which also deletes models. The storage adapter is then only read, to fill
 the default level when it is created.
 
+### One page per level
+
+When your game already has the terrain and the sky, give each level its own editor page:
+
+```ts
+editor.content = projectContent()
+editor.fixedLevel = 'level-editor/harbour.level.json'
+editor.map = { source: { kind: 'gltf', url: '/maps/harbour.glb' } }
+editor.catalog = catalog
+```
+
+The editor opens this level, creates the file if it is missing, and opens no other. It hides **Load map…**,
+**Environment**, **New level**, the other levels and the button that deletes the terrain. Renaming a model still updates
+every level. Keep the file at the root of the content folder: renaming its folder would change its path.
+
 ### Storage adapter
 
 Without levels in the content folder, give the editor a storage adapter. It loads from it when it starts (unless the adapter sets `autoLoad: false`, as
@@ -341,7 +356,7 @@ const level = parseLevel(json, catalog)       // throws with every error listed
 
 | Member | |
 |---|---|
-| `catalog`, `map`, `storage`, `content` | Properties, see above. The catalog and `content` are read once, when the editor starts: to change it, create a new element |
+| `catalog`, `map`, `storage`, `content`, `fixedLevel` | Properties, see above. The catalog, `content` and `fixedLevel` are read once, when the editor starts: to change it, create a new element |
 | `getLevel()` | Copy of the current level |
 | `loadLevel(json)` | Validate and show a level, clears undo history |
 | `level-change` event | `detail.level` after every edit |

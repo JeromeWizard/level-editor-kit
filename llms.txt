@@ -82,6 +82,8 @@ Rules:
   and reads both once: set `content` first.
 - `catalog` is required, even empty.
 - Give the element a height, or it is invisible.
+- `editor.fixedLevel = 'level-editor/harbour.level.json'`, set before `catalog`, makes a page for one level whose terrain
+  (`editor.map`) and sky belong to the game: the controls for the map, the sky and the other levels are hidden.
 - `levelEditor({ folder: 'my-levels' })` uses another folder of `public/`.
 
 ### In a framework

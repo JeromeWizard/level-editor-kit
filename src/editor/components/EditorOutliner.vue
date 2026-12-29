@@ -11,6 +11,7 @@ const outliner = defineProps<{
   collapsed: boolean
   terrain: boolean
   terrainHidden: boolean
+  isTerrainFixed: boolean
   labelOf: (object: LevelObject) => string
   typeOf: (object: LevelObject) => string
 }>()
@@ -83,7 +84,7 @@ const shown = computed(() => {
         </button>
         <span class="truncate font-bold">Terrain</span>
         <span class="truncate text-xs">Map</span>
-        <button type="button" title="Delete the terrain" aria-label="Delete the terrain" class="text-mist hover:text-red-400" @click="emit('removeTerrain')">
+        <button v-if="!isTerrainFixed" type="button" title="Delete the terrain" aria-label="Delete the terrain" class="text-mist hover:text-red-400" @click="emit('removeTerrain')">
           <UiIcon name="trash" :size="14" />
         </button>
       </li>

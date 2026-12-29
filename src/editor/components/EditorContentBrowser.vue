@@ -34,6 +34,7 @@ const props = defineProps<{
   levels: string[]
   openLevel: string | null
   canEditFiles: boolean
+  hasFixedLevel: boolean
   canMakeMaterials: boolean
   diskFolders: string[]
   root: string | null
@@ -75,6 +76,8 @@ const draftName = ref('')
 const dragged = ref<string | null>(null)
 const dropTarget = ref<string | null>(null)
 
+const listedLevels = computed(() => (props.hasFixedLevel ? [] : props.levels))
+
 const folders = computed(() => {
   const paths = new Set<string>()
   const add = (path: string): void => {
@@ -95,7 +98,7 @@ const rows = computed(() =>
       path,
       depth: path.split('/').length - 1,
       hasChildren: folders.value.some((f) => folderOf(f) === path),
-      count: props.entries.filter((e) => isWithin(e.folder, path)).length + props.levels.filter((l) => isWithin(l, path)).length,
+      count: props.entries.filter((e) => isWithin(e.folder, path)).length + listedLevels.value.filter((l) => isWithin(l, path)).length,
     })),
 )
 
@@ -120,11 +123,11 @@ const visibleFolders = computed(() => {
 
 const visible = computed(() => props.entries.filter((e) => isShown(e.kind, e.folder, e.label)))
 
-const visibleLevels = computed(() => props.levels.filter((path) => isShown('level', folderOf(path), levelName(path))))
+const visibleLevels = computed(() => listedLevels.value.filter((path) => isShown('level', folderOf(path), levelName(path))))
 
 const kindRows = computed(() =>
   KINDS.map((row) => {
-    const paths = row.kind === 'level' ? props.levels.map(folderOf) : props.entries.filter((e) => e.kind === row.kind).map((e) => e.folder)
+    const paths = row.kind === 'level' ? listedLevels.value.map(folderOf) : props.entries.filter((e) => e.kind === row.kind).map((e) => e.folder)
     return { ...row, count: paths.filter((folder) => isWithin(folder, current.value!)).length }
   }),
 )
@@ -427,7 +430,7 @@ function dropOn(folder: string): void {
       <template v-else>
       <template v-if="isDisk(menu.path)">
         <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'create', parent: menu.path })">New folder</button>
-        <button v-if="canEditFiles" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
+        <button v-if="canEditFiles && !hasFixedLevel" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="createLevel(menu.path)">New level</button>
         <button v-if="canMakeMaterials" type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'material', parent: menu.path, from: null })">New material</button>
         <template v-if="menu.path !== root">
           <button type="button" class="rounded-md px-2 py-1.5 text-left text-xs font-bold hover:bg-pool/30 focus-visible:bg-pool/30" @click="openDialog({ kind: 'rename', path: menu.path })">Rename</button>

@@ -36,6 +36,7 @@ const props = defineProps<{
   map?: EditorMap | null
   storage?: StorageAdapter | null
   content?: ContentAdapter | null
+  fixedLevel?: string | null
 }>()
 
 const host = useHost() as (HTMLElement & { attach?(api: EditorApi): void }) | null
@@ -875,7 +876,7 @@ function onKeyDown(event: KeyboardEvent): void {
     else groupSelected()
     return
   }
-  if (command && letter === 'l') {
+  if (command && letter === 'l' && !props.fixedLevel) {
     event.preventDefault()
     movingSun = active.value !== null
     return
@@ -1046,6 +1047,12 @@ async function createDefaultLevel(): Promise<void> {
   if (await changeContent((content) => content.createLevel!(path, getLevel()))) await openLevelFile(path)
 }
 
+async function openFixedLevel(path: string): Promise<void> {
+  const exists = listing.value?.levels?.includes(path) || (hasLevelFiles.value && (await changeContent((content) => content.createLevel!(path, emptyLevel()))))
+  if (!hasLevelFiles.value) fail(new Error('fixedLevel needs a content folder that stores levels: set editor.content'))
+  loadBlocked.value = !exists || !(await openLevelFile(path))
+}
+
 async function start(catalog: Catalog): Promise<void> {
   try {
     validateCatalog(catalog)
@@ -1082,6 +1089,7 @@ async function start(catalog: Catalog): Promise<void> {
       if (!changingContent) void refreshContent().catch(fail)
     })
   }
+  if (props.fixedLevel) return openFixedLevel(props.fixedLevel)
   if (hasLevelFiles.value && !listing.value!.levels?.length) return createDefaultLevel()
   const last = hasLevelFiles.value ? localStorage.getItem(LAST_LEVEL_KEY) : null
   if (last !== null && listing.value!.levels?.includes(last)) await openLevelFile(last)
@@ -1135,11 +1143,11 @@ onUnmounted(() => {
   <div class="flex h-full min-h-[680px] w-full min-w-[900px] flex-col text-fog">
     <header class="le-panel-flat m-2 mb-0 flex flex-wrap items-center gap-3 px-4 py-2">
       <h1 class="le-display m-0 text-xl text-sun">Editor</h1>
-      <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!hasLevelFiles || !content?.addMap" :title="content?.addMap ? 'Make a level from your own map' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
-      <button type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active" :aria-expanded="environmentOpen" title="Sky, sun, clouds and fog of the level" @click="environmentOpen = !environmentOpen"><UiIcon name="sun" :size="14" /> Environment</button>
+      <button v-if="!fixedLevel" type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!hasLevelFiles || !content?.addMap" :title="content?.addMap ? 'Make a level from your own map' : 'Needs the content folder: set editor.content'" @click="loadingMap = true"><UiIcon name="plus" :size="14" /> Load map…</button>
+      <button v-if="!fixedLevel" type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!active" :aria-expanded="environmentOpen" title="Sky, sun, clouds and fog of the level" @click="environmentOpen = !environmentOpen"><UiIcon name="sun" :size="14" /> Environment</button>
       <div class="ml-auto flex flex-wrap items-center gap-1">
-        <button v-if="active && !hasLevelFiles" type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
-        <button v-if="active && !hasLevelFiles" type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!storage" @click="openFromStorage">Open…</button>
+        <button v-if="active && !hasLevelFiles && !fixedLevel" type="button" class="le-btn le-btn-sm le-btn-ghost" @click="newLevel">New</button>
+        <button v-if="active && !hasLevelFiles && !fixedLevel" type="button" class="le-btn le-btn-sm le-btn-ghost" :disabled="!storage" @click="openFromStorage">Open…</button>
         <button type="button" class="le-btn le-btn-sm le-btn-sun" :disabled="!active || loadBlocked" @click="saveLevel">
           Save<span v-if="dirty"> •</span>
         </button>
@@ -1200,6 +1208,7 @@ onUnmounted(() => {
           :collapsed="collapsed.outliner"
           :terrain="terrain !== null"
           :terrain-hidden="terrainHidden"
+          :is-terrain-fixed="!!fixedLevel"
           :label-of="labelOf"
           :type-of="typeOf"
           @select="pickProp"
@@ -1247,6 +1256,7 @@ onUnmounted(() => {
       :levels="listing?.levels ?? []"
       :open-level="levelPath"
       :can-edit-files="hasLevelFiles"
+      :has-fixed-level="!!fixedLevel"
       :can-make-materials="canMakeMaterials"
       :disk-folders="listing?.folders ?? []"
       :root="listing?.root ?? null"
@@ -1276,7 +1286,7 @@ onUnmounted(() => {
       <p class="m-0">Are you sure you want to change level? {{ levelPath ? `${levelName(levelPath)} is open.` : '' }}</p>
       <p v-if="hasUnsavedWork" class="m-0 font-bold text-red-400">The unsaved changes of the current level will be lost. Cancel and press Save to keep them.</p>
     </EditorDialog>
-    <EditorKeys v-if="keysOpen" @close="keysOpen = false" />
+    <EditorKeys v-if="keysOpen" :has-fixed-level="!!fixedLevel" @close="keysOpen = false" />
     <EditorQuickAdd v-if="quickAdd" :key="`${quickAdd.x}:${quickAdd.y}`" :x="quickAdd.x" :y="quickAdd.y" :light-count="lightCount" @pick="pickQuickAdd" @close="quickAdd = null" />
   </div>
   <div ref="overlayRef" />

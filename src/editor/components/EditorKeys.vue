@@ -2,12 +2,13 @@
 import { inject, onMounted, ref } from 'vue'
 import { OVERLAY } from '../overlay'
 
+const props = defineProps<{ hasFixedLevel: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
 const overlay = inject(OVERLAY)
 const dialog = ref<HTMLDialogElement | null>(null)
 
-const GROUPS: Array<{ title: string; keys: Array<{ action: string; azerty: string; qwerty?: string }> }> = [
+const GROUPS: Array<{ title: string; keys: Array<{ action: string; azerty: string; qwerty?: string; isSky?: boolean }> }> = [
   {
     title: 'Camera',
     keys: [
@@ -28,7 +29,7 @@ const GROUPS: Array<{ title: string; keys: Array<{ action: string; azerty: strin
       { action: 'Resize the content tiles', azerty: 'Ctrl + wheel over them' },
       { action: 'Change the axis', azerty: 'Space' },
       { action: 'Add a shape or a light', azerty: 'Shift + right click' },
-      { action: 'Move the sun', azerty: 'Hold Ctrl + L, move the mouse' },
+      { action: 'Move the sun', azerty: 'Hold Ctrl + L, move the mouse', isSky: true },
     ],
   },
   {
@@ -69,7 +70,7 @@ onMounted(() => dialog.value!.showModal())
         </thead>
         <tbody v-for="group in GROUPS" :key="group.title">
           <tr><th colspan="3" scope="rowgroup" class="le-eyebrow pt-3 text-mist">{{ group.title }}</th></tr>
-          <tr v-for="row in group.keys" :key="row.action" class="border-t border-ink-700/70">
+          <tr v-for="row in group.keys.filter(({ isSky }) => !isSky || !props.hasFixedLevel)" :key="row.action" class="border-t border-ink-700/70">
             <td class="py-1 pr-3 text-mist">{{ row.action }}</td>
             <td class="py-1 pr-3 font-bold" :colspan="row.qwerty ? 1 : 2">{{ row.azerty }}</td>
             <td v-if="row.qwerty" class="py-1 font-bold">{{ row.qwerty }}</td>
